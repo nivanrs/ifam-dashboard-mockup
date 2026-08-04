@@ -1,0 +1,13 @@
+# Neutral BI theme, values from the dataviz skill's reference palette
+# (references/palette.md). Fixed to light — ponytail: charts embed the same
+# light chrome explicitly, so no dark-mode branch to keep in sync.
+[theme]
+base = "light"
+primaryColor = "#2a78d6"
+backgroundColor = "#f9f9f7"
+secondaryBackgroundColor = "#fcfcfb"
+textColor = "#0b0b0b"
+font = "sans serif"
+
+[server]
+headless = true
