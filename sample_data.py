@@ -1,19 +1,17 @@
-"""Synthetic IFAM data, scaled to the real benchmark ratios in the 22 July
-requirements doc (dashboard_requirements.md, new_sections_draft.md,
-ga4_behaviour_requirement.md). No real data — mockup only.
+"""Synthetic data for the IFAM marketing dashboard mockup.
 
-Categorical option lists (stores, regions, channels, segments) ARE the real
-production values, pulled from the live warehouse at
-`IFAM/20260203_super_clean_data_and _workflow/BI` (DuckDB `ikea_ifam_bronze`,
-dbt models under `models/gold/`) — only the metric numbers are synthetic.
+Every number here is invented. Ratios are plausible placeholders chosen to make
+the charts behave sensibly, not measured values. Categorical lists (stores,
+regions, channels, segments) are illustrative.
 
-ponytail: one seeded RNG for the whole app so numbers are internally
-consistent across tabs (e.g. App txns really are ~2.14x Web everywhere you
-look), without hand-wiring every relationship.
+ponytail: one seeded RNG for the whole app so numbers stay internally consistent
+across pages, without hand-wiring every relationship.
 """
 import itertools
+import json
 import zlib
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -21,21 +19,27 @@ import streamlit as st
 
 RNG_SEED = 42
 
-# Real categorical values (source: gold_customer_segmentation, gold_area_analysis,
-# silver_sales_transactions.store_name — queried live from ikea_ifam_bronze.duckdb).
+# Illustrative categorical values.
 REAL_STORES = ["Alam Sutera", "Bandung", "Jakarta Garden City", "Sentul",
                "Mall Taman Anggrek", "Ecom ID", "Surabaya", "Bali Service Point"]
 REAL_AREA_GROUPING = ["Jabodetabek", "Bandung", "Semarang", "Surabaya", "Bali", "Oustide Java & Bali"]
 REAL_CHANNELS = ["Offline", "Online", "Omnichannel"]
-# HF/IF/Both are live in the DB; PRA/PA are kept per user request even though
-# the live schema doesn't have them (they exist in the 22 July docx taxonomy).
 REAL_PRODUCT_SEGMENTS = ["HF", "IF", "Both", "PRA", "PA"]
-# Active/At Risk/Sleeper/Churned are live; "Custom buyer" kept per user
-# request even though it has no column value in the current warehouse.
+
+# The full Category dimension from the spec (1a): Food / Home Furnishing (HF) / Both /
+# HFB / PRA / PA / Article / Market Hall / Showroom / Rooms. The filter previously
+# offered only the five product segments above, so Market Hall, Showroom and the room
+# breakdown were unreachable.
+REAL_ROOMS = ["Bedroom", "Living Room", "Dining Room", "Kitchen", "Bathroom", "Multiple Rooms"]
+REAL_CATEGORIES = (
+    ["Food (IF)", "Home Furnishing (HF)", "Both", "HFB", "PRA", "PA", "Article"]
+    + ["Market Hall", "Showroom"]
+    + [f"Room: {r}" for r in REAL_ROOMS]
+)
 REAL_LIFECYCLE_STATUS = ["Active", "At Risk", "Sleeper", "Churned", "Custom buyer"]
 REAL_AGE_GROUPS = ["18-24", "25-34", "35-44", "45-54", "55-64", "65+", "Unknown"]
 
-# Real data window (silver_sales_transactions.transaction_date MIN/MAX, live-queried).
+# Data window the mockup pretends to cover.
 DATA_MIN_DATE = date(2022, 9, 1)
 DATA_MAX_DATE = date(2026, 7, 18)
 
@@ -62,43 +66,26 @@ def resolve_date_range(preset: str, custom: tuple | None = None) -> tuple[date, 
         start = end - timedelta(weeks=12)
     return max(start, DATA_MIN_DATE), min(end, DATA_MAX_DATE)
 BENCH = dict(
-    omni_uplift=4.7,          # omnichannel vs offline-only spend
-    active_rate=0.28,         # ~28% active, 72% dormant
-    reach_email=0.65,
-    reach_wa=0.28,
-    reach_push=0.17,
-    app_vs_web_txn=2.14,      # App transactions ~2.14x Web
-    atv_web=1_600_000,        # Rp
-    atv_app=987_000,          # Rp
-    sales_share_web=0.09,
-    sales_share_app=0.11,
-    ifam_articles_mult=1.7,   # IFAM articles/txn vs non-IFAM
-    retention_churn_ratio=0.67,
-    spend_tiers=(25_000_000, 50_000_000, 150_000_000),
+    # Placeholder ratios. Round numbers on purpose: they shape the charts, they
+    # are not measurements. Swap in real figures when wiring a live source.
+    omni_uplift=4.0,
+    active_rate=0.30,
+    reach_email=0.60,
+    reach_wa=0.30,
+    reach_push=0.20,
+    app_vs_web_txn=2.0,
+    atv_web=1_500_000,        # Rp
+    atv_app=1_000_000,        # Rp
+    sales_share_web=0.10,
+    sales_share_app=0.10,
+    ifam_articles_mult=1.5,
+    retention_churn_ratio=0.65,
+    spend_tiers=(25_000_000, 50_000_000, 100_000_000),
     coupon_redeem_formula="USED / (USED + EXPIRED + CANCELLED)",
 )
 
 GRAIN_FREQ = {"Day": "D", "Week": "W", "Month": "MS", "Year": "YS"}
-
-# Sections with no live source in the warehouse yet — the mockup renders them
-# from synthetic numbers, so say so on the tab rather than letting a reviewer
-# assume a build would ship them on day one. Text lives here (one place) and
-# each renderer styles it its own way.
-GAP_SECTIONS = {
-    "activity": "No live source. Participation, completion and reward data sit in "
-                "Eagle Eye missions and event logs; neither is loaded to the warehouse yet.",
-    "campaign": "No live source. Insider and Architect data lives in manual exports, "
-                "not in the warehouse — and see the data-quality note below.",
-    "web": "No live source. GA4 is not in the warehouse, and member-level metrics "
-           "additionally need GA4→IFAM ID stitching that does not exist yet.",
-}
-
-# The three label-vs-value mismatches found in the Insider export (week 32).
-INSIDER_DATA_QUALITY = [
-    "Email — the dashboard labels the field Sent, but the value stored is Open.",
-    "App push 2024 — Open 70,865 against Delivered 21,000,000.",
-    "Web push 2025 — Click 44,638 against Sent 18,000,000.",
-]
+GRANULARITIES = list(GRAIN_FREQ)  # Day / Week / Month / Year, per the spec's Time dimension
 
 # Metrics nobody sets a budget for: you don't plan to receive spam complaints.
 # The doc's escape clause ("budget comparison shows as not applicable") lands here.
@@ -106,7 +93,6 @@ NO_BUDGET_METRICS = {
     "Unsubscribes", "Bounces / Spam", "Spam Reports", "App Uninstalls",
     "Never Active Members", "Deleted Account Members", "Dormant Members",
     "Sleeper Members", "Unredeemed / Expired", "Returned Transactions",
-    "Fraud-linked Redemptions", "Churn Probability (avg)",
 }
 
 
@@ -148,6 +134,99 @@ def trend_series(start_date: date, end_date: date, granularity: str) -> pd.DataF
     return pd.DataFrame({"period": idx, "Actual": actual, "Goal": goal})
 
 
+# Split dimensions available to the "over time" block on each page. One generator
+# feeds every one of them, so a new dimension is a list of category names here
+# rather than another bespoke chart.
+SPLIT_DIMENSIONS = {
+    "Category (HF / IF)": ["IKEA Food (IF)", "Store Sales (HF)"],
+    "Channel": ["Offline", "Web", "App"],
+    "Segment": ["IFAM", "Non-IFAM"],
+    "Payment Method": ["Cash", "Card", "E-Wallet", "Credit"],
+    "Store": REAL_STORES,
+    "Region": REAL_AREA_GROUPING,
+    "Lifecycle": ["Active", "Sleeper", "Dormant", "Never Active"],
+    "Member Category": ["Food only", "HF only", "Both"],
+    "Coupon Type": ["Continuity", "Discount Basket"],
+    "Activity": ["Treasure Hunt", "Punch", "Free Coffee", "Event", "Content Creator"],
+    "Comms Channel": ["Email", "WhatsApp", "App Push", "Web Push"],
+    "GA4 Channel": ["Direct", "Organic Search", "Paid Search", "Paid Social",
+                    "Organic Social", "Referral", "Email"],
+    "Device": ["Mobile", "Desktop", "Tablet"],
+    "Item": ["BILLY Bookcase", "MALM Bed Frame", "KALLAX Shelf", "POÄNG Chair", "LACK Table"],
+}
+
+
+@st.cache_data
+def split_series(dimension: str, start_date: date, end_date: date, granularity: str,
+                 base: float = 6_000) -> pd.DataFrame:
+    """One period column plus one column per category of `dimension`.
+
+    Feeds both the volume chart and the 100% composition chart, so the two always
+    agree. Shares drift slowly across the window rather than jumping per period,
+    which is what a real composition chart looks like.
+    """
+    cats = SPLIT_DIMENSIONS[dimension]
+    rng = np.random.default_rng(RNG_SEED + zlib.crc32(dimension.encode()) % 10_000)
+    idx = pd.date_range(start=start_date, end=end_date,
+                        freq=GRAIN_FREQ.get(granularity, "W"))
+    if len(idx) < 2:
+        idx = pd.date_range(start=start_date, end=end_date, periods=2)
+    n = len(idx)
+
+    weights = rng.dirichlet(np.linspace(2.4, 1.0, len(cats)) * 3)
+    drift = rng.uniform(-0.35, 0.35, len(cats))          # slow share shift over the window
+    ramp = np.linspace(0, 1, n)
+    trend = base * np.linspace(0.88, 1.12, n) * (1 + rng.normal(0, 0.05, n))
+
+    out = {"period": idx}
+    for j, cat in enumerate(cats):
+        share = np.clip(weights[j] * (1 + drift[j] * ramp), 0.01, None)
+        out[cat] = trend * share * (1 + rng.normal(0, 0.04, n))
+    return pd.DataFrame(out)
+
+
+# Metrics the spec renders as a combo chart: IFAM vs non-IFAM bars, plus a line for
+# contribution and/or LY index on a second axis.
+COMBO_METRICS = {
+    "Sales": dict(unit="idr", contribution=True),
+    "Transactions": dict(unit="num", contribution=True),
+    "Items Sold": dict(unit="num", contribution=True),
+    "Average Check": dict(unit="idr", contribution=False),
+    "Average Basket Size": dict(unit="ratio", contribution=False),
+    "Average Price per Item": dict(unit="idr", contribution=False),
+    "New Member Acquisition": dict(unit="num", contribution=False, ifam_only=True),
+    "Active Members": dict(unit="num", contribution=False, ifam_only=True),
+}
+
+
+@st.cache_data
+def combo_series(metric: str, start_date: date, end_date: date,
+                 granularity: str) -> pd.DataFrame:
+    """IFAM vs non-IFAM per period, with contribution % and LY index.
+
+    LY index is this period against the same period last year, 100 = flat. The
+    spec asks for this shape on the Sales Tree headline metrics and on the two
+    IFAM growth metrics.
+    """
+    cfg = COMBO_METRICS[metric]
+    rng = np.random.default_rng(RNG_SEED + zlib.crc32(metric.encode()) % 1000)
+    idx = pd.date_range(start=start_date, end=end_date, freq=GRAIN_FREQ.get(granularity, "W"))
+    if len(idx) < 2:
+        idx = pd.date_range(start=start_date, end=end_date, periods=2)
+    n = len(idx)
+    base = {"idr": 8.4e9, "num": 6_800, "ratio": 1.6}[cfg["unit"]]
+    ifam = base * rng.uniform(0.82, 1.18, n)
+    df = pd.DataFrame({"period": idx, "IFAM": ifam})
+    if cfg.get("ifam_only"):
+        df["Non-IFAM"] = 0.0
+    else:
+        df["Non-IFAM"] = base * rng.uniform(1.5, 2.4, n)
+    if cfg["contribution"]:
+        df["Contribution %"] = (df["IFAM"] / (df["IFAM"] + df["Non-IFAM"]) * 100).round(1)
+    df["LY Index"] = rng.uniform(88, 124, n).round(1)
+    return df
+
+
 @st.cache_data
 def sales_tree_kpis() -> dict:
     rng = _rng()
@@ -171,7 +250,6 @@ def sales_tree_kpis() -> dict:
 
 @st.cache_data
 def sales_tree_treemap() -> pd.DataFrame:
-    # real taxonomy (gold_customer_segmentation.segment_product / segment_room):
     # IF = IKEA Food; HF rooms = Market Hall, Bedroom, Living Room, Kitchen, Multiple Rooms
     cats = {
         "IKEA Food (IF)": ["IKEA Food"],
@@ -189,12 +267,11 @@ def sales_tree_treemap() -> pd.DataFrame:
 def new_vs_returning() -> pd.DataFrame:
     """New vs returning keyed on prior purchase history, not registration date.
 
-    The 22 July spec defined a new customer as one who "registered and purchased
-    on the same day" — that misclassifies someone who registers Monday and makes
-    their first ever purchase the following week as returning. Same-day
-    activation is a real KPI, but it is a different one; see same_day_activation().
+    Splitting on registration date instead would misclassify someone who signs up
+    on Monday and makes their first ever purchase the following week. Same-day
+    activation is a separate KPI; see same_day_activation().
     """
-    return pd.DataFrame({"Segment": ["First-time buyers", "Repeat buyers"],
+    return pd.DataFrame({"Segment": ["New Members", "Returning users"],
                          "Customers": [4_100, 6_700]})
 
 
@@ -209,34 +286,29 @@ def same_day_activation() -> dict:
 
 
 @st.cache_data
-def worked_example_table() -> pd.DataFrame:
-    """Mirrors the DRAFT worked-example table added to the 22 July docx."""
-    return pd.DataFrame({
-        "Field (sample data)": ["Visitors (sample day)", "Customers (sample day)", "Transactions (sample day)",
-                                 "Sales / Net Sales (sample day)", "Items Sold (sample day)",
-                                 "Conversion Rate = Customers ÷ Visitors × 100"],
-        "Value / formula result": ["500", "120", "140", "Rp 15,000,000", "210", "120 ÷ 500 × 100 = 24%"],
-    })
-
-
-@st.cache_data
 def ifam_member_health() -> dict:
-    """Lifecycle buckets are mutually exclusive and exhaustive.
+    """Two views of the same members, because the spec asks for both.
 
-    The 22 July spec defined Sleeper as "no purchase in 6 months" and Dormant as
-    "no purchase in 12 months", which makes every dormant member also a sleeper
-    and double-counts them in the Sankey. Sleeper is 6-12 months here; Dormant
-    is 12 months+. Never Active is carved out separately (registered, never
-    bought), so the five buckets sum to the member base.
+    The spec's scorecards are CUMULATIVE: Sleeper is "no purchase in the last 6
+    months" and Dormant is "no purchase in the last 12 months", so every dormant
+    member is also counted as a sleeper. That is a valid way to report a
+    scorecard as long as nobody adds the two together.
+
+    A pie and a Sankey cannot double-count, so the band_* values below are the
+    disjoint version: sleeper_band is 6-12 months only. The scorecards use the
+    cumulative keys; the charts use the bands.
     """
     total_members = 42_000
     active = int(total_members * BENCH["active_rate"])          # bought within 180 days
     never_active = int(total_members * 0.06)                    # registered, never bought
-    sleeper = int(total_members * 0.18)                         # 6-12 months since last purchase
+    sleeper_band = int(total_members * 0.18)                    # 6-12 months
     deleted = int(total_members * 0.02)
-    dormant = total_members - active - never_active - sleeper - deleted  # 12 months+
+    dormant = total_members - active - never_active - sleeper_band - deleted  # 12 months+
     return dict(
-        active=active, sleeper=sleeper, dormant=dormant,
+        active=active,
+        sleeper=sleeper_band + dormant,   # spec definition: 6 months+, cumulative
+        dormant=dormant,                  # spec definition: 12 months+
+        sleeper_band=sleeper_band,        # 6-12 months only, for pie/Sankey
         never_active=never_active, deleted=deleted,
         new_acquisition=1_850, reactivated=640,
         retention_churn_ratio=BENCH["retention_churn_ratio"],
@@ -246,21 +318,21 @@ def ifam_member_health() -> dict:
 
 @st.cache_data
 def lifecycle_sankey() -> dict:
-    """Stage flow. Reactivated is a real stage in the warehouse lifecycle model
-    (New -> Active -> Dormant -> Reactivated) and was missing from the spec.
+    """Stage flow, per the spec: Visitor -> Sign-up -> First Purchase -> Active
+    -> Sleeper -> Dormant -> Deleted.
 
-    ponytail: short labels — 8 columns in one chart leaves ~100px each, long
-    labels ("Sleeper (6-12mo)") collide with their neighbour; the parenthetical
+    Flows between stages are disjoint by construction, so this chart is unaffected
+    by the cumulative Sleeper/Dormant scorecard definitions.
+
+    ponytail: short labels — 7 columns in one chart leaves ~110px each, long
+    labels ("Sleeper (6mo)") collide with their neighbour; the parenthetical
     detail lives in the caption instead.
     """
-    labels = ["Visitor", "Sign-up", "1st Purchase", "Active", "Sleeper",
-              "Dormant", "Reactivated", "Deleted"]
-    # Every flow out of a node must be <= what flowed in (asserted in demo()).
-    # Reactivated is terminal here rather than looping back to Active: a
-    # backward link in a left-to-right Sankey reads as a rendering bug.
-    src = [0, 1, 2, 3, 3, 4, 4, 5, 5]
-    tgt = [1, 2, 3, 4, 5, 5, 7, 6, 7]
-    val = [10_000, 6_200, 5_100, 3_600, 1_500, 900, 300, 420, 600]
+    labels = ["Visitor", "Sign-up", "1st Purchase", "Active", "Sleeper", "Dormant", "Deleted"]
+    # every flow out of a node must be <= what flowed in (asserted in demo())
+    src = [0, 1, 2, 3, 3, 4, 4, 5]
+    tgt = [1, 2, 3, 4, 5, 5, 6, 6]
+    val = [10_000, 6_200, 5_100, 3_600, 1_500, 900, 300, 600]
     return dict(labels=labels, source=src, target=tgt, value=val)
 
 
@@ -278,13 +350,6 @@ def frequency_tiers() -> pd.DataFrame:
         "Tier": ["0 (Never active)", "1 (New/One-time)", "2-3 (Occasional)", "4-6 (Regular)", "7+ (High-value)"],
         "Members": [9_800, 12_600, 11_200, 6_100, 2_300],
     })
-
-
-@st.cache_data
-def churn_probability() -> pd.DataFrame:
-    rng = _rng()
-    scores = np.clip(rng.beta(2, 5, 2000), 0, 1)
-    return pd.DataFrame({"ChurnScore": scores})
 
 
 @st.cache_data
@@ -395,7 +460,6 @@ def online_offline_txn() -> pd.DataFrame:
 
 @st.cache_data
 def food_hf_split() -> pd.DataFrame:
-    # real split logic (gold_weekly_hfif_kpi.sql): hfb_number in ('60','61') -> IKEA Food, else Store Sales
     return pd.DataFrame({"Category": ["IKEA Food (IF)", "Store Sales (HF)"], "Transactions": [5_400, 8_900]})
 
 
@@ -448,38 +512,176 @@ def age_distribution() -> pd.DataFrame:
 
 MIN_CELL_MEMBERS = 20  # k-anonymity floor for anything drawn on a map
 
+# Real batas wilayah for all three levels the spec lists. Village and
+# Sub-district are a SAMPLE around the Alam Sutera store, not national coverage —
+# geoBoundaries publishes Indonesia only to ADM2, so kecamatan and kelurahan come
+# from OSM via Nominatim, simplified to ~20m tolerance.
+_DATA = Path(__file__).with_name("data")
+BOUNDARY_FILES = {
+    "Village": _DATA / "tangsel_kelurahan.geojson",
+    "Sub-district": _DATA / "tangsel_kecamatan.geojson",
+    "District": _DATA / "jabodetabek_adm2.geojson",
+}
+BOUNDARY_LEVELS = BOUNDARY_FILES  # kept: callers iterate this for the level picker
+GRID_STEP_FALLBACK = 0.10         # only if a boundary file goes missing
+
+BOUNDARY_ATTRIBUTION = {
+    "District": ("geoBoundaries gbOpen IDN-ADM2 (Badan Pusat Statistik / WFP / OCHA ROAP), "
+                 "CC BY 3.0 IGO"),
+    "Sub-district": "OpenStreetMap contributors, ODbL 1.0",
+    "Village": "OpenStreetMap contributors, ODbL 1.0",
+}
+BOUNDARY_SCOPE = {
+    "District": "14 kabupaten/kota across Jabodetabek",
+    "Sub-district": "10 kecamatan around Alam Sutera",
+    "Village": "8 kelurahan around Alam Sutera",
+}
+
+# IKEA Alam Sutera — building centroid from OpenStreetMap.
+STORE_PINS = [{"name": "IKEA Alam Sutera", "lat": -6.2197, "lon": 106.6632}]
+
+
+def boundary_is_real(level: str) -> bool:
+    return BOUNDARY_FILES.get(level) is not None and BOUNDARY_FILES[level].exists()
+
+
+def boundary_note(level: str) -> str:
+    if boundary_is_real(level):
+        return (f"Real {('kelurahan' if level == 'Village' else 'kecamatan' if level == 'Sub-district' else 'kabupaten/kota')}"
+                f" boundaries. {BOUNDARY_SCOPE[level]}. Source: {BOUNDARY_ATTRIBUTION[level]}.")
+    return (f"Boundary file for {level} is missing from data/. Falling back to a square "
+            "grid, which is not real batas wilayah.")
+
+# Metrics carried per polygon: the MAPS section renders catchment, transaction
+# and delivery performance on the same boundaries.
+POLYGON_METRICS = {
+    "Members": "num", "Transactions": "num", "Net Sales": "idr",
+    "Avg Basket Size": "ratio", "Avg Ticket Size": "idr",
+    "On-time Delivery Rate": "pct", "Avg Delivery Days": "ratio", "Damage Rate": "pct",
+}
+
+# Jabodetabek-ish bounding box
+_BBOX = dict(lat0=-6.42, lat1=-6.10, lon0=106.68, lon1=106.95)
+
+
+def _centroid(geom) -> tuple[float, float]:
+    """Mean of the outer ring — good enough to rank polygons by distance to a store."""
+    rings = [geom["coordinates"][0]] if geom["type"] == "Polygon" else \
+            [p[0] for p in geom["coordinates"]]
+    pts = np.array([pt for ring in rings for pt in ring], dtype=float)
+    return float(pts[:, 0].mean()), float(pts[:, 1].mean())
+
+
+def map_center(level: str) -> dict:
+    """Centre and zoom that fit the level's polygons, so switching level reframes
+    the map instead of leaving the sample levels off screen."""
+    if not boundary_is_real(level):
+        return {"lat": -6.26, "lon": 106.81, "zoom": 8.6}
+    raw = json.loads(BOUNDARY_FILES[level].read_text(encoding="utf-8"))
+    pts = []
+    for f in raw["features"]:
+        g = f["geometry"]
+        rings = [g["coordinates"][0]] if g["type"] == "Polygon" else \
+                [p[0] for p in g["coordinates"]]
+        pts += [pt for ring in rings for pt in ring]
+    arr = np.array(pts, dtype=float)
+    span = max(np.ptp(arr[:, 0]), np.ptp(arr[:, 1]))
+    zoom = 8.6 if span > 0.5 else 10.4 if span > 0.12 else 11.8
+    return {"lat": float(arr[:, 1].mean()), "lon": float(arr[:, 0].mean()), "zoom": zoom}
+
+
+def _polygon_metrics(ids: list[str], level: str, weights=None) -> pd.DataFrame:
+    """Synthetic values per polygon, stable per level. Only the numbers are
+    invented — at District level the geometry and the names are real."""
+    rng = np.random.default_rng(RNG_SEED + zlib.crc32(level.encode()) % 1000)
+    n = len(ids)
+    w = np.ones(n) if weights is None else np.asarray(weights, dtype=float)
+    txn = (rng.integers(40, 900, n) * w).astype(int)
+    ticket = rng.integers(350_000, 1_100_000, n)
+    return pd.DataFrame({
+        "id": ids, "name": ids,
+        "Members": np.maximum((rng.integers(2, 900, n) * w).astype(int), 0),
+        "Transactions": txn,
+        "Net Sales": (txn * ticket).astype(float),
+        "Avg Basket Size": rng.uniform(1.2, 2.4, n).round(2),
+        "Avg Ticket Size": ticket,
+        "On-time Delivery Rate": rng.uniform(78, 99, n).round(1),
+        "Avg Delivery Days": rng.uniform(1.8, 6.4, n).round(1),
+        "Damage Rate": rng.uniform(0.2, 3.8, n).round(1),
+    })
+
 
 @st.cache_data
-def store_catchment_map() -> pd.DataFrame:
-    """Aggregated density grid, not member points.
+def admin_polygons(level: str = "District") -> tuple[dict, pd.DataFrame]:
+    """Choropleth boundaries plus a value per polygon.
 
-    A point map of individual members filtered to village level and crossed with
-    an RFM segment can resolve to one or two identifiable people — Indonesian
-    desa populations run to the low hundreds. Members are binned to a ~1km grid
-    and any cell holding fewer than MIN_CELL_MEMBERS is dropped before it ever
-    reaches the renderer.
+    District loads REAL kabupaten/kota geometry from data/jabodetabek_adm2.geojson
+    (see BOUNDARY_ATTRIBUTION). Village and Sub-district fall back to a grid,
+    because no openly licensed Indonesian boundary set exists at those levels —
+    boundary_note() says so on screen so nobody mistakes a square for a batas desa.
+
+    Polygons holding fewer than MIN_CELL_MEMBERS are dropped before the renderer
+    sees them — at village level a single boundary crossed with an RFM filter can
+    otherwise resolve to one identifiable household.
     """
-    rng = _rng()
-    # Jabodetabek-ish bounding box, ~1km cells (0.01 degrees)
-    lat = rng.uniform(-6.42, -6.10, 400).round(2)
-    lon = rng.uniform(106.68, 106.95, 400).round(2)
-    df = pd.DataFrame({"lat": lat, "lon": lon, "members": rng.integers(2, 260, 400)})
-    grid = df.groupby(["lat", "lon"], as_index=False)["members"].sum()
-    return grid[grid["members"] >= MIN_CELL_MEMBERS].reset_index(drop=True)
+    if boundary_is_real(level):
+        raw = json.loads(BOUNDARY_FILES[level].read_text(encoding="utf-8"))
+        features = raw["features"]
+        ids = [f["id"] for f in features]
+        # Jakarta kota carry more members than the outer kabupaten; at the finer
+        # levels the polygons nearest the Alam Sutera store carry more
+        if level == "District":
+            weights = [1.9 if i.startswith("Kota Jakarta") else
+                       0.15 if i == "Kepulauan Seribu" else 1.0 for i in ids]
+        else:
+            store = STORE_PINS[0]
+            weights = []
+            for f in features:
+                lon, lat = _centroid(f["geometry"])
+                dist = np.hypot(lon - store["lon"], lat - store["lat"])
+                weights.append(float(np.clip(1.9 - dist * 22, 0.25, 1.9)))
+        df = _polygon_metrics(ids, level, weights)
+    else:
+        step = GRID_STEP_FALLBACK
+        lats = np.arange(_BBOX["lat0"], _BBOX["lat1"], step)
+        lons = np.arange(_BBOX["lon0"], _BBOX["lon1"], step)
+        features, ids, weights = [], [], []
+        for i, lat in enumerate(lats):
+            for j, lon in enumerate(lons):
+                fid = f"{level[:3].upper()}-{i:02d}{j:02d}"
+                ids.append(fid)
+                features.append({
+                    "type": "Feature", "id": fid, "properties": {"name": fid},
+                    "geometry": {"type": "Polygon", "coordinates": [[
+                        [lon, lat], [lon + step, lat], [lon + step, lat + step],
+                        [lon, lat + step], [lon, lat],
+                    ]]},
+                })
+                # denser toward the middle of the box, so the map has structure
+                weights.append(1.6 - (abs(i - len(lats) / 2) / len(lats)
+                                      + abs(j - len(lons) / 2) / len(lons)))
+        df = _polygon_metrics(ids, level, weights)
+
+    keep = df["Members"] >= MIN_CELL_MEMBERS
+    kept_ids = set(df.loc[keep, "id"])
+    geojson = {"type": "FeatureCollection",
+               "features": [f for f in features if f["id"] in kept_ids]}
+    return geojson, df[keep].reset_index(drop=True)
 
 
 @st.cache_data
-def catchment_suppression() -> dict:
+def catchment_suppression(level: str = "District") -> dict:
     """How much the k-anonymity floor removed — worth showing, so nobody reads
     the map as complete coverage."""
-    rng = _rng()
-    lat = rng.uniform(-6.42, -6.10, 400).round(2)
-    lon = rng.uniform(106.68, 106.95, 400).round(2)
-    df = pd.DataFrame({"lat": lat, "lon": lon, "members": rng.integers(2, 260, 400)})
-    grid = df.groupby(["lat", "lon"], as_index=False)["members"].sum()
-    kept = grid[grid["members"] >= MIN_CELL_MEMBERS]
-    return dict(total_cells=len(grid), shown=len(kept),
-                suppressed=len(grid) - len(kept), floor=MIN_CELL_MEMBERS)
+    if boundary_is_real(level):
+        total = len(json.loads(BOUNDARY_FILES[level].read_text(encoding="utf-8"))["features"])
+    else:
+        step = GRID_STEP_FALLBACK
+        total = (len(np.arange(_BBOX["lat0"], _BBOX["lat1"], step))
+                 * len(np.arange(_BBOX["lon0"], _BBOX["lon1"], step)))
+    _, df = admin_polygons(level)
+    return dict(total_cells=total, shown=len(df), suppressed=total - len(df),
+                floor=MIN_CELL_MEMBERS, level=level, real=boundary_is_real(level))
 
 
 @st.cache_data
@@ -522,9 +724,10 @@ def coupon_funnel() -> pd.DataFrame:
               redemption_rate=redeemed / issued * 100)
 
 
-# The types coupons are actually issued as. The 22 July spec filtered on
-# "Continuity / Discount Basket", which does not match Eagle Eye's campaigns.
-COUPON_TYPES = ["GWP", "Top Spender", "PWP", "Punch", "Treasure Hunt"]
+# Per the spec's Coupon type dimension. Eagle Eye also issues GWP / Top Spender /
+# PWP / Punch / Treasure Hunt campaigns, which this list does not cover — worth
+# reconciling before the build, but the dashboard follows the spec.
+COUPON_TYPES = ["Continuity", "Discount Basket"]
 
 
 @st.cache_data
@@ -535,47 +738,7 @@ def coupon_uplift() -> pd.DataFrame:
 
 @st.cache_data
 def coupon_type_breakdown() -> pd.DataFrame:
-    return pd.DataFrame({"Coupon Type": COUPON_TYPES,
-                         "Issued": [14_200, 9_600, 8_100, 11_300, 4_800]})
-
-
-@st.cache_data
-def coupon_fraud() -> dict:
-    """Redemptions matched against the fraud list. Absent from the 22 July spec
-    despite fraud checks being part of the live top-spender workflow."""
-    _, info = coupon_funnel()
-    flagged = int(info["redeemed"] * 0.021)
-    return dict(flagged_redemptions=flagged,
-                flagged_rate=flagged / info["redeemed"] * 100,
-                discount_loss=flagged * 78_000)
-
-
-@st.cache_data
-def coupon_cost() -> pd.DataFrame:
-    """Eagle Eye exposes a Cost Price per coupon; without it 'coupon ROI' is
-    just uplift with no denominator."""
-    rng = _rng()
-    issued = coupon_type_breakdown()["Issued"].to_numpy()
-    unit_cost = rng.uniform(9_000, 42_000, len(COUPON_TYPES))
-    redeemed = issued * rng.uniform(0.28, 0.55, len(COUPON_TYPES))
-    cost = redeemed * unit_cost
-    revenue = cost * rng.uniform(2.1, 6.4, len(COUPON_TYPES))
-    return pd.DataFrame({
-        "Coupon Type": COUPON_TYPES,
-        "Cost": cost.round(),
-        "Attributed Revenue": revenue.round(),
-        "ROI": (revenue / cost).round(2),
-    })
-
-
-@st.cache_data
-def redemptions_per_member() -> pd.DataFrame:
-    """Concentration check — a handful of members taking most of the discount is
-    the reseller/abuse pattern the segment filter already warns about."""
-    return pd.DataFrame({
-        "Redemptions": ["1", "2", "3", "4-5", "6-9", "10+"],
-        "Members": [12_400, 5_800, 2_600, 1_450, 520, 130],
-    })
+    return pd.DataFrame({"Coupon Type": COUPON_TYPES, "Issued": [29_400, 18_600]})
 
 
 # ---------- 6. User Involvement in Activity ----------
@@ -606,20 +769,6 @@ def activity_kpis() -> dict:
                 eligible_base=48_000, reached=reached,
                 completion_rate=71.9, repeat_participation=22.4,
                 incremental_sales=1_840_000_000)
-
-
-@st.cache_data
-def activity_cost() -> dict:
-    """Sales lift alone is not ROI. Reward and operating cost make it one."""
-    ak = activity_kpis()
-    participants = activity_funnel()["value"][1]
-    reward_cost = 640_000_000
-    operating_cost = 210_000_000
-    total = reward_cost + operating_cost
-    lift = ak["incremental_sales"]
-    return dict(reward_cost=reward_cost, operating_cost=operating_cost,
-                total_cost=total, cost_per_participant=total / participants,
-                roi=(lift - total) / total)
 
 
 # ---------- 7. Campaign Interaction & Comms ----------
@@ -716,65 +865,6 @@ def campaign_channel_revenue() -> pd.DataFrame:
 ATTRIBUTION_MODEL = "Last-touch, 7-day lookback"
 
 
-@st.cache_data
-def campaign_cost() -> pd.DataFrame:
-    """Spend per channel. Without it the revenue bar chart cannot answer the
-    only question anyone asks of it — was it worth sending?"""
-    rev = campaign_channel_revenue()
-    cost = np.array([48_000_000, 356_000_000, 22_000_000, 14_000_000], dtype=float)
-    conversions = channel_conversions_full()["Conversions"].to_numpy()
-    return pd.DataFrame({
-        "Channel": rev["Channel"],
-        "Cost": cost,
-        "Attributed Revenue": rev["Attributed Revenue"],
-        "Cost per Conversion": (cost / conversions).round(),
-        "ROI": (rev["Attributed Revenue"] / cost).round(2),
-    })
-
-
-@st.cache_data
-def channel_conversions_full() -> pd.DataFrame:
-    """Four channels, matching campaign_channel_revenue — channel_conversions()
-    keeps App and Web push merged for the cross-channel view."""
-    return pd.DataFrame({"Channel": ["Email", "WhatsApp", "App Push", "Web Push"],
-                         "Conversions": [2_611, 3_840, 1_280, 640]})
-
-
-@st.cache_data
-def send_frequency() -> pd.DataFrame:
-    """Messages received per member in the period. Unsubscribes are framed as a
-    fatigue signal, but nothing in the spec measured the cause."""
-    return pd.DataFrame({
-        "Messages received": ["1", "2", "3", "4", "5-7", "8+"],
-        "Members": [9_800, 8_600, 6_200, 3_900, 2_400, 780],
-        "Unsubscribe %": [0.2, 0.3, 0.5, 0.9, 1.8, 4.6],
-    })
-
-
-@st.cache_data
-def holdout_lift() -> pd.DataFrame:
-    """Control vs treatment. Attributed revenue without a holdout cannot
-    separate campaign effect from what would have happened anyway."""
-    return pd.DataFrame({
-        "Group": ["Control (holdout)", "Treatment (sent)"],
-        "Members": [4_200, 84_000],
-        "Conversion %": [3.1, 5.4],
-        "Revenue per member": [128_000, 214_000],
-    })
-
-
-@st.cache_data
-def ab_test_results() -> pd.DataFrame:
-    """Segmented-voucher A/B across App and WhatsApp — the live test noted in
-    week 30, absent from the spec."""
-    return pd.DataFrame({
-        "Variant": ["A — App push", "B — WhatsApp"],
-        "Sent": [42_000, 42_000],
-        "Conversion %": [4.1, 5.9],
-        "Revenue per send": [8_400, 12_600],
-    })
-
-
 # ---------- 8. User Behaviour Web/App (GA4) ----------
 
 @st.cache_data
@@ -834,31 +924,17 @@ def app_uninstalls() -> pd.DataFrame:
     return pd.DataFrame({"date": idx, "Uninstalls": rng.integers(180, 520, 30)})
 
 
-# GA4 metric -> the API field it actually maps to. The spec named fields that
-# either don't exist or don't mean what the label says.
-GA4_FIELDS = {
-    "Total / Active Users": "totalUsers, activeUsers",
-    "New Users": "newUsers",
-    "Sessions": "sessions",
-    "Engaged Sessions": "engagedSessions",
-    "Engagement Rate": "engagementRate",
-    "Avg Engagement Time": "userEngagementDuration ÷ activeUsers (no native per-user field)",
-    "Views": "screenPageViews",
-    "Active Users (DAU / WAU / MAU)": "active1DayUsers, active7DayUsers, active28DayUsers (28, not 30)",
-    "App Uninstalls": "eventCount where eventName = app_remove",
-    "Device Category": "deviceCategory",
-}
-
-
 def demo():
     """Invariants that would silently produce a wrong dashboard if broken.
 
     ponytail: one runnable check, no test framework. Run `python sample_data.py`.
     """
     h = ifam_member_health()
-    buckets = h["active"] + h["sleeper"] + h["dormant"] + h["never_active"] + h["deleted"]
-    assert buckets == h["total_members"], f"lifecycle buckets sum to {buckets}, not {h['total_members']}"
-    assert all(h[k] > 0 for k in ("active", "sleeper", "dormant", "never_active")), \
+    bands = h["active"] + h["sleeper_band"] + h["dormant"] + h["never_active"] + h["deleted"]
+    assert bands == h["total_members"], f"lifecycle bands sum to {bands}, not {h['total_members']}"
+    assert h["sleeper"] == h["sleeper_band"] + h["dormant"], \
+        "cumulative Sleeper must equal the 6-12 month band plus everyone dormant"
+    assert all(h[k] > 0 for k in ("active", "sleeper_band", "dormant", "never_active")), \
         "a lifecycle bucket went negative — the shares no longer fit the member base"
 
     sk = lifecycle_sankey()
@@ -878,11 +954,57 @@ def demo():
         vals = list(f["value"])
         assert vals == sorted(vals, reverse=True), f"{name} funnel is not monotonically decreasing: {vals}"
 
-    grid = store_catchment_map()
-    assert (grid["members"] >= MIN_CELL_MEMBERS).all(), \
-        "a map cell below the k-anonymity floor survived suppression"
-    assert catchment_suppression()["suppressed"] > 0, \
-        "suppression removed nothing — the floor is not doing anything"
+    for level in BOUNDARY_LEVELS:
+        geojson, df = admin_polygons(level)
+        assert (df["Members"] >= MIN_CELL_MEMBERS).all(), \
+            f"{level}: a polygon below the k-anonymity floor survived suppression"
+        assert len(geojson["features"]) == len(df), \
+            f"{level}: geojson and table disagree on how many polygons survived"
+        assert set(df["id"]) == {f["id"] for f in geojson["features"]}, \
+            f"{level}: polygon ids do not line up with the table — choropleth would render blank"
+        for feat in geojson["features"]:
+            geom = feat["geometry"]
+            rings = ([geom["coordinates"]] if geom["type"] == "Polygon"
+                     else geom["coordinates"])
+            for poly in rings:
+                assert poly[0][0] == poly[0][-1], \
+                    f"{level}: polygon {feat['id']} outer ring is not closed"
+    # Real boundaries are few and populous, so nothing may actually fall below the
+    # floor. Test the accounting and the filter itself rather than assuming the
+    # sample trips it.
+    for lvl in BOUNDARY_LEVELS:
+        s = catchment_suppression(lvl)
+        assert s["shown"] + s["suppressed"] == s["total_cells"], \
+            f"{lvl}: suppression accounting does not add up"
+    probe = pd.DataFrame({"Members": [MIN_CELL_MEMBERS - 1, MIN_CELL_MEMBERS]})
+    assert list(probe[probe["Members"] >= MIN_CELL_MEMBERS]["Members"]) == [MIN_CELL_MEMBERS], \
+        "the k-anonymity filter no longer drops under-floor polygons"
+
+    for lvl in BOUNDARY_FILES:
+        assert boundary_is_real(lvl), f"{lvl}: boundary file missing from data/"
+    _, dist = admin_polygons("District")
+    assert "Kota Jakarta Pusat" in set(dist["id"]), \
+        "District polygons lost their real kabupaten/kota names"
+    _, kec = admin_polygons("Sub-district")
+    assert "Serpong Utara" in set(kec["id"]), "kecamatan names went missing"
+    _, kel = admin_polygons("Village")
+    assert "Pakulonan" in set(kel["id"]), "kelurahan names went missing"
+
+    # the sample levels must actually frame the store, or the pin lands off screen
+    store = STORE_PINS[0]
+    for lvl in ("Sub-district", "Village"):
+        v = map_center(lvl)
+        assert abs(v["lat"] - store["lat"]) < 0.1 and abs(v["lon"] - store["lon"]) < 0.1, \
+            f"{lvl} view is not centred near {store['name']}"
+        assert v["zoom"] > 9, f"{lvl} should zoom in past the Jabodetabek-wide view"
+
+    for dim, cats in SPLIT_DIMENSIONS.items():
+        ts = split_series(dim, date(2026, 1, 1), date(2026, 4, 1), "Week")
+        assert list(ts.columns) == ["period"] + cats, f"{dim}: columns do not match the dimension"
+        vals = ts[cats].to_numpy()
+        assert (vals > 0).all(), f"{dim}: a series went non-positive, composition would break"
+        assert (vals.sum(axis=1) > 0).all(), f"{dim}: a period totals zero, composition divides by it"
+        assert len(ts) >= 2, f"{dim}: needs at least two periods to draw a trend"
 
     for label in ("Sales (Actual)", "Unsubscribes"):
         budget, ly = kpi_deltas(label)

@@ -1,10 +1,11 @@
 # IFAM Marketing Dashboard — Mockup
 
-A clickable Streamlit mockup of the 8-section dashboard spec in
-`Marketing Dashboard Rquirement (version 4 Aug).docx`. Runs on synthetic
-data (see `sample_data.py`) scaled to real benchmark ratios from the spec —
-not connected to any live source. Built to validate layout, chart choices,
-and metric coverage before the real build (Power BI on BigQuery, or Marimo).
+A clickable Streamlit mockup of a loyalty and marketing dashboard, built to
+validate layout, chart choices, and metric coverage before a real build.
+
+**All data is synthetic.** `sample_data.py` generates every number. Nothing here
+connects to a live source, and the ratios are round placeholders chosen to make
+the charts behave, not measurements.
 
 ## Run
 
@@ -22,36 +23,52 @@ python export_html.py    # rebuild the static dashboard.html
 
 ## Files
 
-- `app.py` — page layout, filter bar, 8 tabs (one per spec section).
-- `export_html.py` — the same 8 tabs as one self-contained `dashboard.html`.
+- `app.py` — page layout, filter bar, eight pages via `st.navigation`.
+- `export_html.py` — the same eight pages as one self-contained `dashboard.html`.
 - `sample_data.py` — cached synthetic data generators, plus `demo()` self-check.
 - `viz.py` — shared Plotly styling (palette, chart helpers).
+- `data/*.geojson` — administrative boundaries (191 KB).
 - `.streamlit/config.toml` — neutral BI theme (fixed light).
 
 `app.py` and `export_html.py` duplicate the layout — Streamlit widgets and
 static HTML differ too much to share one renderer. Only `sample_data.py` and
 `viz.py` are shared. **Change both layout files, then re-run the export.**
 
-## What the mockup asserts about the spec
+## Pages
 
-Several metric definitions in the spec do not survive contact with an
-implementation. Where the mockup and the docx disagree, the mockup is the
-corrected version and says so on screen:
+Sales Tree · IFAM Members · Commerce Performance · MAPS · Coupon ·
+User Involvement · Campaign & Comms · Web/App Behaviour
 
-- **Lifecycle buckets are disjoint.** Sleeper is 6–12 months, Dormant is 12
-  months+. The spec's "no purchase in 6 months" / "no purchase in 12 months"
-  makes every dormant member also a sleeper.
-- **New vs returning is keyed on purchase history**, not same-day
-  registration. Same-day activation is shown separately as its own metric.
-- **Participation Rate uses reached** as the denominator; the spec offered
-  "eligible or reached" and the two give very different numbers.
-- **Attribution is last-touch with a 7-day lookback**; the spec's "last-touch
-  or multi-touch" is not a choice an engineer can implement.
-- **Maps render aggregated density with a 20-member floor.** Individual member
-  points are never plotted.
-- **Cost metrics exist** for coupons, activities and campaigns. Without them
-  the spec's "justify ROI" use cases have no denominator.
+Every page carries an over-time block: a stacked volume chart beside a 100%
+composition chart, both off one series so they cannot disagree. The split
+dimension is selectable per page (category, channel, segment, store, region,
+and so on).
 
-Sections with no live data source (Activity, Campaign & Comms, Web/App) carry
-a banner saying so, and the Campaign tab records the known Insider
-label-vs-value mismatches from week 32.
+Every scorecard shows a comparison to budget and to last year. Metrics nobody
+budgets for (spam reports, uninstalls, bounces) show "no budget set" instead.
+
+## Map boundaries
+
+The MAPS page renders choropleths on real administrative boundaries at three
+levels. Only the metric values painted on the polygons are synthetic.
+
+| Level | Polygons | Coverage | Source |
+|---|---|---|---|
+| District (Kabupaten/Kota) | 14 | Jabodetabek | geoBoundaries gbOpen IDN-ADM2 |
+| Sub-district (Kecamatan) | 10 | Sample around one store | OpenStreetMap |
+| Village (Kelurahan) | 8 | Sample around one store | OpenStreetMap |
+
+The two finer levels are a sample, not national coverage. geoBoundaries
+publishes Indonesia only to ADM2, so kecamatan and kelurahan were pulled by name
+from OSM via Nominatim and simplified to roughly 20 m tolerance.
+
+> **Attribution — required, must travel with any export or screenshot:**
+> District boundaries: geoBoundaries gbOpen IDN-ADM2 (Badan Pusat Statistik /
+> World Food Programme / OCHA ROAP), **CC BY 3.0 IGO**.
+> Kecamatan and kelurahan boundaries: **© OpenStreetMap contributors, ODbL 1.0**.
+
+A store pin is drawn above the fill on every map. Add more via `STORE_PINS` in
+`sample_data.py`.
+
+Maps aggregate by design: any polygon holding fewer than 20 members is dropped
+before rendering, and individual locations are never plotted.

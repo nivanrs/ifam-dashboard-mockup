@@ -22,9 +22,14 @@ SURFACE = "#fcfcfb"
 PAGE = "#f9f9f7"
 INK_PRIMARY = "#0b0b0b"
 INK_SECONDARY = "#52514e"
-INK_MUTED = "#898781"
+INK_MUTED = "#6b6864"      # 5.40:1 on SURFACE — was #898781 at 3.50:1, below WCAG AA
 GRID = "#e1e0d9"
 BASELINE = "#c3c2b7"
+
+# Text-only accent. CATEGORICAL[0] is 4.30:1 on SURFACE, which is fine for a chart
+# mark but fails AA for the scorecard comparison lines, which are real values a
+# reader has to read. Charts keep the validated palette; text uses this.
+ACCENT_TEXT = "#256abf"    # 5.26:1 on SURFACE
 
 FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif"
 
@@ -58,6 +63,110 @@ def funnel(stages: list[str], values: list[float], title: str = "") -> go.Figure
     if title:
         fig.update_layout(title=dict(text=title, font=dict(size=14, color=INK_SECONDARY)))
     return style(fig, show_legend=False)
+
+
+def choropleth(geojson, df, color_col: str, *, height: int = 420,
+               hover: list[str] | None = None, view: dict | None = None,
+               pins: list[dict] | None = None) -> go.Figure:
+    """Filled administrative polygons — the spec's "choropleth by administrative
+    boundary" for the MAPS section.
+
+    Reverses the sequential ramp for the two metrics where low is good, so dark
+    always reads as "needs attention" rather than flipping meaning per chart.
+    `pins` draws store markers on top; they sit above the fill so a store never
+    disappears into a dark polygon.
+    """
+    scale = [c for _, c in SEQUENTIAL_BLUE]
+    if color_col in ("Avg Delivery Days", "Damage Rate"):
+        scale = scale[::-1]
+    v = view or {"lat": -6.26, "lon": 106.81, "zoom": 8.6}
+    fig = px.choropleth_map(
+        df, geojson=geojson, locations="id", color=color_col,
+        color_continuous_scale=scale, opacity=0.72,
+        hover_name="name", hover_data=hover or [],
+        center={"lat": v["lat"], "lon": v["lon"]}, zoom=v["zoom"], height=height,
+    )
+    fig.update_traces(marker_line_width=0.4, marker_line_color=SURFACE)
+
+    for pin in pins or []:
+        fig.add_trace(go.Scattermap(
+            lat=[pin["lat"]], lon=[pin["lon"]], mode="markers+text",
+            marker=dict(size=15, color=STATUS["critical"]),
+            text=[pin["name"]], textposition="top right",
+            textfont=dict(size=12, color=INK_PRIMARY),
+            hovertemplate=f"<b>{pin['name']}</b><br>%{{lat:.4f}}, %{{lon:.4f}}<extra></extra>",
+            showlegend=False, name=pin["name"],
+        ))
+
+    fig.update_layout(
+        map_style="carto-positron",
+        margin=dict(l=0, r=0, t=0, b=0),
+        coloraxis_colorbar=dict(outlinewidth=0, thickness=12, title=""),
+        paper_bgcolor=SURFACE,
+        font=dict(family=FONT_FAMILY, color=INK_PRIMARY, size=13),
+    )
+    return fig
+
+
+def area(df, *, normalize: bool = False, height: int = 300) -> go.Figure:
+    """Stacked area over time, one band per column after `period`.
+
+    normalize=True turns it into a 100% composition chart, which answers "is the
+    mix shifting" rather than "is the total growing". Both read off the same
+    frame, so the volume and composition views can never disagree.
+    """
+    cols = [c for c in df.columns if c != "period"]
+    d = df.copy()
+    if normalize:
+        total = d[cols].sum(axis=1).replace(0, float("nan"))
+        for c in cols:
+            d[c] = d[c] / total * 100
+
+    fig = go.Figure()
+    for i, c in enumerate(cols):
+        colour = CATEGORICAL[i % len(CATEGORICAL)]
+        fig.add_trace(go.Scatter(
+            x=d["period"], y=d[c], name=c, mode="lines", stackgroup="one",
+            line=dict(width=0.6, color=colour), fillcolor=_rgba(colour, 0.78),
+            hovertemplate=f"{c}: %{{y:,.1f}}" + ("%" if normalize else "") + "<extra></extra>",
+        ))
+    fig.update_layout(legend=dict(orientation="h", y=-0.2))
+    if normalize:
+        fig.update_yaxes(range=[0, 100], ticksuffix="%")
+    return style(fig, height=height, show_legend=True)
+
+
+def _rgba(hex_colour: str, alpha: float) -> str:
+    h = hex_colour.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def combo(df, *, line_cols: list[str], height: int = 300) -> go.Figure:
+    """IFAM vs non-IFAM bars with contribution / LY-index lines on a second axis.
+
+    The spec asks for this shape on the Sales Tree headline metrics ("Combo Chart
+    with total transaction of IFAM and non IFAM, with transaction contribution and
+    LY index"). Bars are stacked so the total reads directly; the lines are
+    percentages and indices, which share the right axis.
+    """
+    fig = go.Figure()
+    for i, col in enumerate(["IFAM", "Non-IFAM"]):
+        if col in df and df[col].abs().sum() > 0:
+            fig.add_trace(go.Bar(x=df["period"], y=df[col], name=col,
+                                 marker_color=CATEGORICAL[i]))
+    for j, col in enumerate(line_cols):
+        if col in df:
+            fig.add_trace(go.Scatter(x=df["period"], y=df[col], name=col, yaxis="y2",
+                                     mode="lines+markers",
+                                     line=dict(color=CATEGORICAL[2 + j], width=2)))
+    fig.update_layout(
+        barmode="stack",
+        yaxis2=dict(overlaying="y", side="right", showgrid=False,
+                    tickfont=dict(color=INK_MUTED)),
+        legend=dict(orientation="h", y=-0.18),
+    )
+    return style(fig, height=height, show_legend=True)
 
 
 def sankey(labels: list[str], source: list[int], target: list[int], value: list[int]) -> go.Figure:
