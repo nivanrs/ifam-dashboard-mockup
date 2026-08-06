@@ -34,8 +34,28 @@ def kpi(label, value):
     """A scorecard. The spec requires every one to carry a comparison to budget
     and to last year, the same numbers app.py renders, via sd.kpi_deltas."""
     budget, ly = sd.kpi_deltas(label)
+    budget_line = f'<div class="d">{budget}</div>' if budget else ""
     return (f'<div class="kpi"><div class="l">{label}</div><div class="v">{value}</div>'
-            f'<div class="d">{budget}</div><div class="d2">{ly}</div></div>')
+            f'{budget_line}<div class="d2">{ly}</div></div>')
+
+
+def bar_chart(fig, *, height=260, category_axis="x"):
+    """A bar chart that keeps its own tick labels.
+
+    Two defaults get in the way. Tick labels sit outside the shared tight margins
+    unless the axes claim their own room, and a category whose labels look numeric
+    ("0", "1", "2-3") is read as a number line, which drops every bar whose label
+    is not a number. The caption above each chart names the measure, so the axis
+    titles come off and that room goes to the ticks.
+    """
+    fig.update_layout(xaxis_title=None, yaxis_title=None)
+    fig.update_xaxes(automargin=True)
+    fig.update_yaxes(automargin=True)
+    if category_axis == "x":
+        fig.update_xaxes(type="category")
+    elif category_axis == "y":
+        fig.update_yaxes(type="category")
+    return viz.style(fig, height=height, show_legend=False)
 
 
 def banner(text, kind="warn"):
@@ -62,14 +82,14 @@ def table(df):
 
 
 def over_time(dim, base, label, others=()):
-    """Volume and composition over the window. The static export renders the first
+    """Totals and composition over the window. The static export renders the first
     split; the app offers the rest."""
     df = sd.split_series(dim, START, END, GRANULARITY, base=base)
     extra = f" (the app also splits by {', '.join(others)})" if others else ""
     return ("".join([
         f"<h3>{label}</h3>",
         cap(f"Split by {dim.lower()}{extra}"),
-        row(cap("Volume", chart(viz.area(df, height=300))),
+        row(cap("Total", chart(viz.area(df, height=300))),
             cap("Composition", chart(viz.area(df, normalize=True, height=300)))),
     ]))
 
@@ -77,46 +97,19 @@ def over_time(dim, base, label, others=()):
 # ---------------------------------------------------------------- tab bodies
 def tab_general():
     k = sd.sales_tree_kpis()
-    h = sd.ifam_member_health()
     tdf = sd.sales_tree_treemap()
-    treemap = px.treemap(tdf, path=["Category", "Subcategory"], values="Sales",
+    treemap = px.treemap(tdf, path=["Category", "Area", "Room"], values="Sales",
                          color="Category", color_discrete_sequence=viz.CATEGORICAL)
-    import pandas as pd
-    nvr = sd.new_vs_returning()
-    pie = px.pie(nvr, names="Segment", values="Customers", hole=0.55,
-                 color_discrete_sequence=viz.CATEGORICAL)
-    contrib = pd.DataFrame({"Segment": ["IKEA Family", "Non-IFAM"],
-                            "Sales": [k["sales_actual"], k["sales_actual"] * 1.9]})
-    contrib_pie = px.pie(contrib, names="Segment", values="Sales", hole=0.55,
-                         color_discrete_sequence=viz.CATEGORICAL)
     # static export has no widget: renders the first combo metric, the app offers all six
     cdf = sd.combo_series("Sales", START, END, GRANULARITY)
     sales_combo = viz.combo(cdf, line_cols=["Contribution %", "LY Index"], height=320)
-    growth_combos = {m: viz.combo(sd.combo_series(m, START, END, GRANULARITY),
-                                  line_cols=["LY Index"], height=260)
-                     for m in ("New Member Acquisition", "Active Members")}
 
     tr = sd.trend_series(START, END, GRANULARITY)
     trend = go.Figure()
     trend.add_trace(go.Scatter(x=tr["period"], y=tr["Actual"], name="Actual",
                                line=dict(color=viz.CATEGORICAL[0], width=2)))
-    trend.add_trace(go.Scatter(x=tr["period"], y=tr["Goal"], name="Goal",
+    trend.add_trace(go.Scatter(x=tr["period"], y=tr["Budget"], name="Budget",
                                line=dict(color=viz.INK_MUTED, width=2, dash="dot")))
-
-    adf = pd.DataFrame({
-        "Status": ["Active", "Sleeper (6–12m)", "Dormant (12m+)", "Never Active", "Deleted"],
-        "Members": [h["active"], h["sleeper_band"], h["dormant"],
-                    h["never_active"], h["deleted"]],
-    })
-    act = px.pie(adf, names="Status", values="Members", hole=0.55,
-                 color_discrete_sequence=viz.CATEGORICAL)
-    sk = sd.lifecycle_sankey()
-    sda = sd.same_day_activation()
-    ac = px.bar(sd.attribute_completeness(), x="Completeness %", y="Attribute", orientation="h",
-                color_discrete_sequence=viz.CATEGORICAL)
-    ft = px.bar(sd.frequency_tiers(), x="Tier", y="Members", color_discrete_sequence=viz.CATEGORICAL)
-    sg = px.bar(sd.store_growth_yoy(), x="Store", y="YoY %", color_discrete_sequence=viz.CATEGORICAL)
-    sg.update_xaxes(tickangle=-25)
 
     return "".join([
         "<h2>General Marketing / Sales Tree</h2>",
@@ -133,11 +126,8 @@ def tab_general():
             kpi("Average Price per Item", viz.fmt_idr(k["avg_price_item"])),
         ),
         cap("Sales: IFAM vs non-IFAM", chart(sales_combo)),
-        row(cap("Sales Tree: Category → Subcategory", chart(viz.style(treemap, height=340))),
-            cap("Sales contribution: IKEA Family ÷ total sales",
-                chart(viz.style(contrib_pie, height=340))),
-            weights=[3, 2]),
-        cap(f"Sales vs Goal, {START:%d %b} to {END:%d %b}, by {GRANULARITY}",
+        cap("Sales Tree: Category → Area → Room", chart(viz.style(treemap, height=340))),
+        cap(f"Sales vs Budget, {START:%d %b} to {END:%d %b}, by {GRANULARITY}",
             chart(viz.style(trend, height=280, show_legend=True))),
         over_time("Category (HF / IF)", 8.4e9, "Sales over time",
                   ("Channel", "Segment", "Store", "Region")),
@@ -151,9 +141,12 @@ def tab_ifam():
     h = sd.ifam_member_health()
     sda = sd.same_day_activation()
     sk = sd.lifecycle_sankey()
+    ik = sd.ifam_sales_tree_kpis()
     nvr = sd.new_vs_returning()
-    pie = px.pie(nvr, names="Segment", values="Customers", hole=0.55,
-                 color_discrete_sequence=viz.CATEGORICAL)
+    nvr_by_segment = dict(zip(nvr["Segment"], nvr["Customers"]))
+    active_split = viz.area(
+        sd.split_series("Active Member Type", START, END, GRANULARITY,
+                        base=float(nvr["Customers"].sum())), height=260)
     adf = pd.DataFrame({
         "Status": ["Active", "Sleeper (6–12m)", "Dormant (12m+)", "Never Active", "Deleted"],
         "Members": [h["active"], h["sleeper_band"], h["dormant"],
@@ -161,13 +154,28 @@ def tab_ifam():
     })
     act = px.pie(adf, names="Status", values="Members", hole=0.55,
                  color_discrete_sequence=viz.CATEGORICAL)
-    ft = px.bar(sd.frequency_tiers(), x="Tier", y="Members",
-                color_discrete_sequence=viz.CATEGORICAL)
+    ftd = sd.frequency_tiers()
+    ft = px.bar(ftd, x="Tier", y="Members", color_discrete_sequence=[viz.CATEGORICAL[0]],
+                text=ftd["Members"].map(viz.fmt_num))
+    ft.update_traces(textposition="outside")
+    ft.update_yaxes(range=[0, ftd["Members"].max() * 1.18])
+    rb = sd.recency_bands()
+    rec = px.bar(rb, x="Days Since Last Purchase", y="Members",
+                 color_discrete_sequence=[viz.CATEGORICAL[0]],
+                 text=rb["Members"].map(viz.fmt_num))
+    rec.update_traces(textposition="outside")
+    rec.update_yaxes(range=[0, rb["Members"].max() * 1.18])
     sg = px.bar(sd.store_growth_yoy(), x="Store", y="YoY %",
                 color_discrete_sequence=viz.CATEGORICAL)
     sg.update_xaxes(tickangle=-25)
-    ac = px.bar(sd.attribute_completeness(), x="Completeness %", y="Attribute",
-                orientation="h", color_discrete_sequence=viz.CATEGORICAL)
+    # bars carry the reachable count; completeness rides along as the bar label, so
+    # two measures of different scale never share an axis
+    stack = sd.attribute_stack()
+    ac = px.bar(stack, x="Members", y="Attribute", color="Status", orientation="h",
+                barmode="stack",
+                category_orders={"Status": ["Reachable", "Complete, opted out", "Missing"]},
+                color_discrete_sequence=[viz.CATEGORICAL[0], viz.CATEGORICAL[2], viz.GRID])
+    ar = sd.attribute_reachability()
     growth_combos = {m: viz.combo(sd.combo_series(m, START, END, GRANULARITY),
                                   line_cols=["LY Index"], height=260)
                      for m in ("New Member Acquisition", "Active Members")}
@@ -187,6 +195,21 @@ def tab_ifam():
     return "".join([
         "<h2>IFAM Members</h2>",
         "<h3>Behaviour and value</h3>",
+        # the Sales Tree scorecards, restricted to members, so the sales metrics can be
+        # read against the member base on the same page
+        "<h3>Sales metrics, IFAM members only</h3>",
+        kpis(
+            kpi("Sales", viz.fmt_idr(ik["sales_actual"])),
+            kpi("Visitors", viz.fmt_num(ik["visitors"])),
+            kpi("Transactions", viz.fmt_num(ik["transactions"])),
+            kpi("Items Sold", viz.fmt_num(ik["items_sold"])),
+        ),
+        kpis(
+            kpi("Conversion Rate", f"{ik['conversion_rate']:.1f}%"),
+            kpi("Average Check", viz.fmt_idr(ik["avg_check"])),
+            kpi("Average Basket Size", f"{ik['avg_basket']:.2f}"),
+            kpi("Average Price per Item", viz.fmt_idr(ik["avg_price_item"])),
+        ),
         "<h3>Base and growth</h3>",
         kpis(
             kpi("Total IFAM Members", viz.fmt_num(p_["total_members"])),
@@ -194,12 +217,16 @@ def tab_ifam():
             kpi("Active Members", viz.fmt_num(h["active"])),
             kpi("Never Active Members", viz.fmt_num(h["never_active"])),
         ),
+        kpis(
+            kpi("New Members", viz.fmt_num(nvr_by_segment["New Members"])),
+            kpi("Returning Members", viz.fmt_num(nvr_by_segment["Returning Members"])),
+        ),
         row(cap("New Member Acquisition: IFAM with LY index",
                 chart(growth_combos["New Member Acquisition"])),
             cap("Active Members: IFAM with LY index",
                 chart(growth_combos["Active Members"]))),
-        row(cap("Active Members Breakdown (New Members, Returning users)",
-                chart(viz.style(pie, height=260))),
+        row(cap("Active Members: New and Returning over time",
+                chart(active_split)),
             kpis(kpi("Same-day activation", f"{sda['rate']:.1f}%"))
             + f'<div class="cap">{viz.fmt_num(sda["same_day"])} of '
               f'{viz.fmt_num(sda["registrations"])} registrations bought on the day they '
@@ -217,7 +244,6 @@ def tab_ifam():
         ),
         cap("Sleeper counts members inactive 6 months or more, Dormant 12 months or more. "
             "The two overlap, so do not add them. Charts below use non-overlapping bands."),
-        row(cap("Lifecycle bands", chart(viz.style(act, height=280))), "", weights=[1, 1]),
         cap("Customer Lifecycle: Visitor → Sign-up → First Purchase → Active → "
             "Sleeper (6 months) → Dormant (12 months) → Deleted.",
             chart(viz.sankey(sk["labels"], sk["source"], sk["target"], sk["value"]))),
@@ -225,9 +251,13 @@ def tab_ifam():
         kpis(
             kpi("CLTV", viz.fmt_idr(h["cltv"])),
             kpi("Customer Spend (D/W/M)", viz.fmt_idr(k["customer_spend"])),
+            kpi("Last Transaction (median days)", f"{sd.recency_median_days()}"),
         ),
-        row(cap("Frequency Tiers", chart(viz.style(ft, height=260))),
-            cap("Store Growth YoY", chart(viz.style(sg, height=260)))),
+        row(cap("Recency: days since last purchase", chart(bar_chart(rec)))
+            + cap("Members who never bought and deleted accounts have no last "
+                  "transaction, so they sit outside this chart."),
+            cap("Frequency: purchases per member", chart(bar_chart(ft)))),
+        cap("Store Growth YoY", chart(bar_chart(sg))),
         "<hr><h3>Profile and contactability</h3>",
         banner(f"Personal data. Cross-tabs suppress any cell under "
                f"{sd.MIN_CELL_MEMBERS} members. Check your data protection policy before "
@@ -239,14 +269,28 @@ def tab_ifam():
             cap("Living Situation", chart(viz.style(ls, height=280))),
             cap("Building Type",
                 chart(viz.style(bt, height=280)))),
-        cap("Attribute Completeness",
-            chart(viz.style(ac, height=240))),
+        cap("Attribute Completeness and Reachability",
+            chart(bar_chart(ac, height=240, category_axis="y"))),
+        cap("Reachable applies subscribe status on top of completeness: a filled-in "
+            "phone number the member unsubscribed from is not reachable."),
+        table(ar[["Attribute", "Completeness %", "Complete Members", "Opt-in %",
+                  "Reachable Members"]].sort_values("Reachable Members", ascending=False)),
         over_time("Lifecycle", 42_000, "Members over time",
                   ("Member Category", "Channel", "Store")),
     ])
 
 
 def tab_commerce():
+    def box(label, placeholder):
+        """A text filter, frozen like the selects in the filter bar. Styled inline
+        because the shared .filters rule only covers <select>."""
+        style = ("font:inherit;font-size:13px;padding:5px 8px;min-width:360px;"
+                 "background:var(--surface);border:1px solid var(--grid);"
+                 "border-radius:var(--r);color:var(--ink2)")
+        return (f'<div class="filters"><div><label>{label}</label>'
+                f'<input type="text" disabled placeholder="{placeholder}" style="{style}">'
+                f"</div></div>")
+
     ti = sd.top_items().sort_values("Units Sold")
     units = px.bar(ti, x="Units Sold", y="Item", orientation="h",
                    color_discrete_sequence=viz.CATEGORICAL)
@@ -256,11 +300,15 @@ def tab_commerce():
     lift = px.bar(sd.campaign_lift(), x="Campaign", y="Lift %",
                   color_discrete_sequence=viz.CATEGORICAL)
 
-    combos = sd.fbt_ntuples(2)
+    combos = sd.fbt_combinations(2)
     n_threshold = min(50, int(combos["Co-occurrence"].max()))
     shown = combos[combos["Co-occurrence"] >= n_threshold].sort_values("Co-occurrence").tail(10)
     fbt = px.bar(shown, x="Co-occurrence", y="Pair", orientation="h",
                  color_discrete_sequence=viz.CATEGORICAL)
+
+    ts = sd.transaction_sankey()
+    txn_flow = viz.sankey(ts["labels"], ts["source"], ts["target"], ts["value"],
+                          columns=ts["columns"])
 
     ooo = sd.online_offline_txn()
     pm = px.pie(sd.payment_mix(), names="Method", values="Share", hole=0.5,
@@ -270,8 +318,11 @@ def tab_commerce():
     fh = px.bar(sd.food_hf_split(), x="Category", y="Transactions", color="Category",
                 color_discrete_sequence=viz.CATEGORICAL)
 
+    # static export has no widget: the item box renders empty, so every item shows
+    # and the FBT charts render unfocused
     return "".join([
         "<h2>Item Level</h2>",
+        box("Item filter", sd.ITEM_CODE_HINT),
         row(cap("Top Items by Units Sold", chart(viz.style(units, height=320))),
             cap("Top Items by Revenue", chart(viz.style(rev, height=320)))),
         row(cap("Frequently Bought Together: co-occurrence matrix",
@@ -281,7 +332,9 @@ def tab_commerce():
         cap(f"Frequently Bought Together: pairs co-occurring at least {n_threshold} times "
             f"in the period ({GRANULARITY})",
             chart(viz.style(fbt, height=320))),
-        over_time("Item", 4_200, "Units sold over time",
+        # static export has no widget: renders the first measure, the item trend
+        # is also drawn in revenue and transactions
+        over_time("Item", sd.ITEM_MEASURES["Units Sold"], "Units Sold over time",
                   ("Category (HF / IF)", "Channel", "Segment")),
         "<hr><h2>Transaction Level</h2>",
         kpis(
@@ -297,6 +350,10 @@ def tab_commerce():
             weights=[3, 2]),
         row(cap("Online vs Offline Transactions", chart(viz.style(on_off, height=260, show_legend=False))),
             cap("Food vs Home Furnishing Transactions", chart(viz.style(fh, height=260, show_legend=False)))),
+        cap(f"Transaction path: channel → basket contents → basket outcome. "
+            f"{viz.fmt_num(ts['total'])} transactions, each counted once at every stage. "
+            "Mixed means the basket held both food and home furnishing lines.",
+            chart(txn_flow)),
         over_time("Category (HF / IF)", 6_800, "Transactions over time",
                   ("Channel", "Segment", "Payment Method", "Store")),
     ])
@@ -304,12 +361,13 @@ def tab_commerce():
 
 def tab_maps():
     dp = sd.delivery_perf()
-    # static export has no widget, so it renders District for the three metric maps
+    # static export has no widget, so it renders District for the metric maps
     # and adds one kecamatan + one kelurahan view so the finer levels are visible too
     LEVEL = "District"
     geojson, poly = sd.admin_polygons(LEVEL)
     sup = sd.catchment_suppression(LEVEL)
     view, pins = sd.map_center(LEVEL), sd.STORE_PINS
+    ak = sd.area_txn_kpis(LEVEL)
     catchment = viz.choropleth(geojson, poly, "Members", view=view, pins=pins,
                                hover=["Transactions", "Net Sales"])
     txn_map = viz.choropleth(geojson, poly, "Transactions", view=view, pins=pins,
@@ -324,6 +382,13 @@ def tab_maps():
                                    view=sd.map_center(lvl), pins=pins,
                                    hover=["Transactions"])
 
+    at = sd.area_metrics_table(LEVEL).copy()
+    for c in ("Members", "Transactions"):
+        at[c] = at[c].map(viz.fmt_num)
+    for c in ("Net Sales", "Avg Ticket Size"):
+        at[c] = at[c].map(viz.fmt_idr)
+    at["Avg Basket Size"] = at["Avg Basket Size"].map(lambda v: f"{v:.2f}")
+
     rt = sd.region_transactions()
     bar = px.bar(rt, x="Region", y="Transactions", color_discrete_sequence=viz.CATEGORICAL,
                  text=rt["Transactions"].map(viz.fmt_num))
@@ -335,28 +400,63 @@ def tab_maps():
     show["Net Sales"] = show["Net Sales"].map(viz.fmt_idr)
     show["Avg Ticket Size"] = show["Avg Ticket Size"].map(viz.fmt_idr)
 
+    # static export has no widget: renders the first attribute and its first band
+    ATTR = list(sd.AREA_DEMOGRAPHICS)[0]
+    BAND = sd.AREA_DEMOGRAPHICS[ATTR][0]
+    mix = sd.area_demographic_mix(LEVEL, ATTR)
+    demo_mix = px.bar(mix, x="Share %", y="Area", color=ATTR, orientation="h",
+                      barmode="stack", color_discrete_sequence=viz.CATEGORICAL,
+                      category_orders={ATTR: sd.AREA_DEMOGRAPHICS[ATTR],
+                                       "Area": list(dict.fromkeys(mix["Area"]))[::-1]})
+    # axis titles would sit on top of the marks at this margin, and the caption
+    # already names both axes
+    demo_mix.update_layout(xaxis_title=None, yaxis_title=None)
+    demo_mix.update_xaxes(range=[0, 100], ticksuffix="%")
+    demo_mix.update_yaxes(automargin=True)
+    demo_map = viz.choropleth(geojson, sd.area_demographic_share(LEVEL, ATTR, BAND),
+                              "Share %", height=380, view=view, pins=pins, hover=["Members"])
+    dsup = sd.area_demographic_suppression(LEVEL, ATTR)
+
     return "".join([
         "<h2>Spatial Analysis</h2>",
         kpis(
-            kpi("On-time Delivery Rate", f"{dp.loc[0, 'Value']:.1f}%"),
-            kpi("Avg Delivery Days", f"{dp.loc[1, 'Value']:.1f}"),
-            kpi("Damage Rate", f"{dp.loc[2, 'Value']:.1f}%"),
+            kpi("Transactions", viz.fmt_num(ak["transactions"])),
+            kpi("Net Sales", viz.fmt_idr(ak["net_sales"])),
+            kpi("Average Basket Size", f"{ak['avg_basket']:.2f}"),
+            kpi("Average Ticket Size", viz.fmt_idr(ak["avg_ticket"])),
         ),
+        cap(f"Totalled over the {ak['areas']} areas on the map, "
+            f"{viz.fmt_num(ak['members'])} members."),
+        (cap(f"{sup['suppressed']} areas hidden for holding fewer than "
+             f"{sup['floor']} members.") if sup["suppressed"] else ""),
         cap("Store Catchment Density: members per kabupaten/kota", chart(catchment)),
-        cap("Transactions by area",
-            chart(txn_map)),
-        cap("Delivery by area", chart(del_map)),
+        cap("Transactions by area", chart(txn_map)),
         "<h3>Kecamatan and Kelurahan</h3>",
         row(cap("Sub-district (Kecamatan)",
                 chart(fine["Sub-district"])),
             cap("Village (Kelurahan)", chart(fine["Village"]))),
-        cap("On Avg Delivery Days and Damage Rate, darker means worse."),
+        cap("Every kabupaten/kota on the maps above, ranked by transactions") + table(at),
         cap("Boundaries: " + "; ".join(sd.BOUNDARY_ATTRIBUTION[l]
             for l in ("District", "Sub-district"))),
         cap("Transactions by Region", chart(viz.style(bar, height=300))),
         "<details><summary>All transaction metrics by region</summary>" + table(show) + "</details>",
         over_time("Region", 6_800, "Transactions over time by area",
                   ("Store", "Category (HF / IF)")),
+        "<hr><h2>Member Demographics by Area</h2>",
+        row(cap(f"{ATTR} mix, largest areas first",
+                chart(viz.style(demo_mix, height=380, show_legend=True))),
+            cap(f"Share of members: {BAND}", chart(demo_map))),
+        cap(f"Cross-tabs suppress any area/{ATTR.lower()} cell under {dsup['floor']} members: "
+            f"{dsup['suppressed']} of {dsup['cells']} cells are hidden here, so the bands do "
+            "not add back to the area total. Member locations are never plotted individually."),
+        "<hr><h2>Delivery</h2>",
+        kpis(
+            kpi("On-time Delivery Rate", f"{dp.loc[0, 'Value']:.1f}%"),
+            kpi("Avg Delivery Days", f"{dp.loc[1, 'Value']:.1f}"),
+            kpi("Damage Rate", f"{dp.loc[2, 'Value']:.1f}%"),
+        ),
+        cap("Delivery by area", chart(del_map)),
+        cap("On Avg Delivery Days and Damage Rate, darker means worse."),
     ])
 
 
@@ -364,22 +464,40 @@ def tab_coupon():
     cf, cinfo = sd.coupon_funnel()
     cu = px.bar(sd.coupon_uplift(), x="Coupon Type", y="Uplift %",
                 color_discrete_sequence=viz.CATEGORICAL)
-    ct = px.bar(sd.coupon_type_breakdown(), x="Coupon Type", y="Issued",
-                color_discrete_sequence=viz.CATEGORICAL)
+    # static export has no widget: renders Discount Basket, the type the verify
+    # step matters most for; the app offers every type
+    TYPE = "Discount Basket"
+    clf = sd.coupon_lifecycle_funnel(TYPE)
+    cl = sd.coupon_lifecycle()
+    stages = px.bar(cl, x="Stage", y="Coupons", color="Coupon Type", barmode="group",
+                    text=cl["Coupons"].map(viz.fmt_num),
+                    color_discrete_sequence=viz.CATEGORICAL)
+    stages.update_traces(textposition="outside")
+    stages.update_yaxes(range=[0, cl["Coupons"].max() * 1.18])
     return "".join([
         "<h2>Coupon</h2>",
         kpis(
             kpi("Coupons Issued", viz.fmt_num(cinfo["issued"])),
             kpi("Redemption Rate", f"{cinfo['redemption_rate']:.1f}%"),
-            kpi("Unredeemed / Expired", viz.fmt_num(cinfo["expired"])),
+            kpi("Unredemption Rate", f"{cinfo['unredemption_rate']:.1f}%"),
             kpi("Avg Time-to-Redeem", "6.4 days"),
         ),
+        cap(f"Unredemption Rate covers coupons that expired or were cancelled: "
+            f"{viz.fmt_num(cinfo['expired'])} expired and "
+            f"{viz.fmt_num(cinfo['cancelled'])} cancelled of "
+            f"{viz.fmt_num(cinfo['issued'])} issued."),
         row(cap("Issued → Redeemed",
                 chart(viz.funnel(cf["stage"].tolist(), cf["value"].tolist()))),
             cap("Coupon-attributed Uplift by Type", chart(viz.style(cu, height=320))),
             weights=[2, 3]),
-        cap("Coupons Issued by Type",
-            chart(viz.style(ct, height=260))),
+        "<h3>Coupon lifecycle: Create → Verify → Redeem</h3>",
+        row(cap(f"{TYPE}: Create → Verify → Redeem",
+                chart(viz.funnel(clf["stage"].tolist(), clf["value"].tolist()))),
+            cap("Coupons at each stage, by coupon type",
+                chart(viz.style(stages, height=320, show_legend=True))),
+            weights=[2, 3]),
+        cap("Discount Basket verifies the basket at the till, so it loses more "
+            "coupons between create and verify than Continuity does."),
         over_time("Coupon Type", 48_000, "Coupons over time", ("Store", "Channel")),
     ])
 
@@ -426,10 +544,24 @@ def tab_campaign():
     wf = sd.whatsapp_funnel()
     ws = dict(zip(wf["stage"], wf["value"]))
     wa = sd.whatsapp_blast()
-    pf = sd.push_funnel()
-    ps = dict(zip(pf["stage"], pf["value"]))
+    push = {c: sd.push_funnel(c) for c in sd.PUSH_CHANNELS}
     arc = sd.architect_kpis()
     aj = sd.architect_journey()
+
+    def push_block(channel):
+        pf = push[channel]
+        ps = dict(zip(pf["stage"], pf["value"]))
+        return "".join([
+            f"<hr><h3>{channel}</h3>",
+            kpis(
+                kpi("Sent", viz.fmt_num(ps["Sent"])),
+                kpi("Delivery Rate", f"{ps['Delivered'] / ps['Sent'] * 100:.1f}%"),
+                kpi("Open Rate", f"{ps['Opened'] / ps['Delivered'] * 100:.1f}%"),
+                kpi("Click-Through Rate", f"{ps['Clicked'] / ps['Delivered'] * 100:.1f}%"),
+            ),
+            cap(f"{channel} Funnel: Sent → Delivered → Opened → Clicked",
+                chart(viz.funnel(pf["stage"].tolist(), pf["value"].tolist()))),
+        ])
 
     return "".join([
         "<h2>Campaign-level (cross-channel)</h2>",
@@ -463,24 +595,22 @@ def tab_campaign():
         ),
         cap("WhatsApp Blast Funnel: Sent → Delivered → Read → Clicked",
             chart(viz.funnel(wf["stage"].tolist(), wf["value"].tolist()))),
-        "<hr><h3>App / Web Push</h3>",
-        kpis(
-            kpi("Sent", viz.fmt_num(ps["Sent"])),
-            kpi("Delivery Rate", f"{ps['Delivered'] / ps['Sent'] * 100:.1f}%"),
-            kpi("Open Rate", f"{ps['Opened'] / ps['Delivered'] * 100:.1f}%"),
-            kpi("Click-Through Rate", f"{ps['Clicked'] / ps['Delivered'] * 100:.1f}%"),
-        ),
-        cap("App/Web Push Funnel: Sent → Delivered → Opened → Clicked",
-            chart(viz.funnel(pf["stage"].tolist(), pf["value"].tolist()))),
+        "".join(push_block(c) for c in sd.PUSH_CHANNELS),
         "<hr><h3>Architect</h3>",
         kpis(
+            kpi("Triggered", viz.fmt_num(arc["triggered"])),
+            kpi("Sent", viz.fmt_num(arc["sent"])),
+            kpi("Delivered", viz.fmt_num(arc["delivered"])),
             kpi("Entered", viz.fmt_num(arc["entered"])),
+        ),
+        kpis(
             kpi("Completed", viz.fmt_num(arc["completed"])),
+            kpi("Delivery Rate", f"{arc['delivery_rate']:.1f}%"),
             kpi("Drop Rate", f"{arc['drop_rate']:.1f}%"),
             kpi("AOV", viz.fmt_idr(arc["aov"])),
         ),
-
-        cap("Architect Triggered Journey: Entered → Completed",
+        cap("Architect Triggered Journey: Triggered → Sent → Delivered → "
+            "Entered → Completed",
             chart(viz.funnel(aj["stage"].tolist(), aj["value"].tolist()))),
         over_time("Comms Channel", 350_000, "Messages over time", ("Segment",)),
     ])
@@ -491,7 +621,9 @@ def tab_web():
     sc = px.bar(sd.ga4_sessions_by_channel(), x="Sessions", y="Channel", orientation="h",
                 color_discrete_sequence=viz.CATEGORICAL)
     ge = sd.ga4_engagement()
-    ecf = sd.ecommerce_funnel()
+    enf = sd.engagement_funnel()
+    ck = sd.conversion_kpis()
+    chk = sd.checkout_funnel()
     rt = sd.retention_trend()
     ret = go.Figure()
     for i, col in enumerate(["DAU", "WAU", "MAU"]):
@@ -520,8 +652,19 @@ def tab_web():
             kpi("Avg Engagement Time", f"{ge['avg_engagement_time_s']}s"),
             kpi("Views", viz.fmt_num(ge["views"])),
         ),
+        cap("Engagement Funnel: View Item → Add to Cart",
+            chart(viz.funnel(enf["stage"].tolist(), enf["value"].tolist()))),
 
-        cap("Ecommerce Funnel", chart(viz.funnel(ecf["stage"].tolist(), ecf["value"].tolist()))),
+        "<hr><h2>Conversion</h2>",
+        kpis(
+            kpi("Purchases", viz.fmt_num(ck["purchases"])),
+            kpi("Session Conversion Rate", f"{ck['conversion_rate']:.1f}%"),
+            kpi("Checkout Completion Rate", f"{ck['checkout_completion']:.1f}%"),
+            kpi("Cart Abandonment Rate", f"{ck['cart_abandonment']:.1f}%"),
+        ),
+        cap("Checkout Funnel: Begin Checkout → Add Shipping Info → "
+            "Add Payment Info → Purchase",
+            chart(viz.funnel(chk["stage"].tolist(), chk["value"].tolist()))),
         "<hr><h2>Retention</h2>",
         kpis(
             kpi("Active Rate (members)", "28.0%"),
@@ -618,18 +761,32 @@ def filter_bar():
     static export could not see that Day, Month and Year granularities exist at
     all: the dropdown looked like it only offered Week.
     """
+    def opt(o, chosen):
+        return f'<option{" selected" if o == chosen else ""}>{o}</option>'
+
     def sel(label, options, chosen=None):
-        opts = "".join(
-            f'<option{" selected" if o == chosen else ""}>{o}</option>' for o in options)
+        opts = "".join(opt(o, chosen) for o in options)
         return f"<div><label>{label}</label><select disabled>{opts}</select></div>"
+
+    def region_sel():
+        """Kota/kabupaten grouped by market area. The app splits this into a group
+        control plus an area list; a native optgroup carries the same grouping in
+        one static control."""
+        groups = "".join(
+            f'<optgroup label="{g}">{"".join(opt(a, None) for a in areas)}</optgroup>'
+            for g, areas in sd.AREA_GROUPS.items())
+        return ('<div><label>Region (kota / kabupaten)</label>'
+                '<select disabled multiple size="4">'
+                f'<option selected>All areas</option>{groups}</select></div>')
+
     return '<div class="filters">' + "".join([
         sel("Date Range", sd.DATE_PRESETS, sd.DATE_PRESETS[3]),
         sel("Granularity", sd.GRANULARITIES, GRANULARITY),
         sel("Channel", ["All"] + sd.REAL_CHANNELS, "All"),
         sel("Category", ["All"] + sd.REAL_CATEGORIES, "All"),
-        sel("Lifecycle Status", ["All"] + sd.REAL_LIFECYCLE_STATUS, "All"),
+        sel("Segment", sd.SEGMENT_FILTER, "All"),
         sel("Store", ["All Stores"] + sd.REAL_STORES, "All Stores"),
-        sel("Region", ["All"] + sd.REAL_AREA_GROUPING, "All"),
+        region_sel(),
     ]) + "</div>"
 
 

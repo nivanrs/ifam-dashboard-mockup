@@ -27,7 +27,7 @@ st.caption("Synthetic data. Not connected to a live source.")
 
 
 def over_time(key, dimensions, *, base=6_000, label="Over time"):
-    """Volume and composition over the selected window, side by side.
+    """Totals and composition over the selected window, side by side.
 
     Every page gets one of these. The left chart answers "is it growing", the
     right one "is the mix shifting"; both read the same series.
@@ -37,7 +37,7 @@ def over_time(key, dimensions, *, base=6_000, label="Over time"):
     df = sd.split_series(dim, start_date, end_date, granularity, base=base)
     c1, c2 = st.columns(2)
     with c1:
-        st.caption(f"Volume by {dim.lower()}")
+        st.caption(f"Total by {dim.lower()}")
         st.plotly_chart(viz.area(df, height=300), use_container_width=True)
     with c2:
         st.caption(f"Composition by {dim.lower()}")
@@ -48,8 +48,27 @@ def tile(col, label, value):
     """A scorecard. The spec requires every one of them to carry a comparison to
     budget and to last year, so there is one place that renders them."""
     budget, ly = sd.kpi_deltas(label)
-    col.metric(label, value, budget)
+    col.metric(label, value, budget)      # budget is None when the metric has none
     col.caption(ly)
+
+
+def bar_chart(fig, *, height=260, category_axis="x"):
+    """A bar chart that keeps its own tick labels.
+
+    Two defaults get in the way. Tick labels sit outside the shared tight margins
+    unless the axes claim their own room, and a category whose labels look numeric
+    ("0", "1", "2-3") is read as a number line, which drops every bar whose label
+    is not a number. The caption above each chart names the measure, so the axis
+    titles come off and that room goes to the ticks.
+    """
+    fig.update_layout(xaxis_title=None, yaxis_title=None)
+    fig.update_xaxes(automargin=True)
+    fig.update_yaxes(automargin=True)
+    if category_axis == "x":
+        fig.update_xaxes(type="category")
+    elif category_axis == "y":
+        fig.update_yaxes(type="category")
+    return viz.style(fig, height=height, show_legend=False)
 
 
 # ---------------------------------------------------------------- filter bar
@@ -62,9 +81,12 @@ f3.selectbox("Channel", ["All"] + sd.REAL_CHANNELS)
 # full Category dimension from the spec — Market Hall, Showroom and the rooms
 # were missing before, so those cuts could not be reached at all
 f4.selectbox("Category", ["All"] + sd.REAL_CATEGORIES)
-f5.selectbox("Lifecycle Status", ["All"] + sd.REAL_LIFECYCLE_STATUS)
+f5.selectbox("Segment", sd.SEGMENT_FILTER)
 f6.selectbox("Store", ["All Stores"] + sd.REAL_STORES)
-f7.selectbox("Region", ["All"] + sd.REAL_AREA_GROUPING)
+# One dropdown, tick as many areas as you like. Options are grouped so it is
+# obvious which kota/kabupaten are primary catchment and which are not.
+f7.multiselect("Region", sd.REGION_CHOICES, default=[],
+               placeholder="All areas", key="region_area")
 
 custom_range = None
 if date_preset == "Custom range":
@@ -103,27 +125,19 @@ def page_sales_tree():
     lines = [c for c in ("Contribution %", "LY Index") if c in cdf]
     st.plotly_chart(viz.combo(cdf, line_cols=lines, height=320), use_container_width=True)
 
-    col1, col2 = st.columns([3, 2])
-    with col1:
-        st.caption("Sales Tree: Category → Subcategory")
+    if True:
+        st.caption("Sales Tree: Category → Area → Room")
         tdf = sd.sales_tree_treemap()
-        fig = px.treemap(tdf, path=["Category", "Subcategory"], values="Sales",
+        fig = px.treemap(tdf, path=["Category", "Area", "Room"], values="Sales",
                           color="Category", color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=340), use_container_width=True)
-    with col2:
-        st.caption("Sales contribution: IKEA Family ÷ total sales")
-        contrib = pd.DataFrame({"Segment": ["IKEA Family", "Non-IFAM"],
-                                 "Sales": [k["sales_actual"], k["sales_actual"] * 1.9]})
-        fig = px.pie(contrib, names="Segment", values="Sales", hole=0.55,
-                      color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=340), use_container_width=True)
 
-    st.caption(f"Sales vs Goal, {start_date:%d %b} to {end_date:%d %b}, by {granularity}")
+    st.caption(f"Sales vs Budget, {start_date:%d %b} to {end_date:%d %b}, by {granularity}")
     tr = sd.trend_series(start_date, end_date, granularity)
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=tr["period"], y=tr["Actual"], name="Actual",
                               line=dict(color=viz.CATEGORICAL[0], width=2)))
-    fig.add_trace(go.Scatter(x=tr["period"], y=tr["Goal"], name="Goal",
+    fig.add_trace(go.Scatter(x=tr["period"], y=tr["Budget"], name="Budget",
                               line=dict(color=viz.INK_MUTED, width=2, dash="dot")))
     st.plotly_chart(viz.style(fig, height=280, show_legend=True), use_container_width=True)
 
@@ -138,13 +152,33 @@ def page_ifam():
     k = sd.sales_tree_kpis()      # Customer Spend and Customers are derived here
     h = sd.ifam_member_health()
 
+    # the Sales Tree scorecards, restricted to members, so the sales metrics can be
+    # read against the member base on the same page
+    st.markdown("**Sales metrics, IFAM members only**")
+    ik = sd.ifam_sales_tree_kpis()
+    i1, i2, i3, i4 = st.columns(4)
+    tile(i1, "Sales", viz.fmt_idr(ik["sales_actual"]))
+    tile(i2, "Visitors", viz.fmt_num(ik["visitors"]))
+    tile(i3, "Transactions", viz.fmt_num(ik["transactions"]))
+    tile(i4, "Items Sold", viz.fmt_num(ik["items_sold"]))
+    i5, i6, i7, i8 = st.columns(4)
+    tile(i5, "Conversion Rate", f"{ik['conversion_rate']:.1f}%")
+    tile(i6, "Average Check", viz.fmt_idr(ik["avg_check"]))
+    tile(i7, "Average Basket Size", f"{ik['avg_basket']:.2f}")
+    tile(i8, "Average Price per Item", viz.fmt_idr(ik["avg_price_item"]))
+
     st.markdown("**Base and growth**")
     p = sd.customer_group_profile()
+    nvr = sd.new_vs_returning()
+    nvr_by_segment = dict(zip(nvr["Segment"], nvr["Customers"]))
     m1, m2, m3, m4 = st.columns(4)
     tile(m1, "Total IFAM Members", viz.fmt_num(p["total_members"]))
     tile(m2, "New Member Acquisition", viz.fmt_num(h["new_acquisition"]))
     tile(m3, "Active Members", viz.fmt_num(h["active"]))
     tile(m4, "Never Active Members", viz.fmt_num(h["never_active"]))
+    m5, m6 = st.columns(2)
+    tile(m5, "New Members", viz.fmt_num(nvr_by_segment["New Members"]))
+    tile(m6, "Returning Members", viz.fmt_num(nvr_by_segment["Returning Members"]))
 
     gc1, gc2 = st.columns(2)
     for col, metric in ((gc1, "New Member Acquisition"), (gc2, "Active Members")):
@@ -154,14 +188,13 @@ def page_ifam():
             st.plotly_chart(viz.combo(gdf, line_cols=["LY Index"], height=260),
                              use_container_width=True)
 
-    nvr = sd.new_vs_returning()
     sda = sd.same_day_activation()
     bd1, bd2 = st.columns([3, 2])
     with bd1:
-        st.caption("Active Members Breakdown (New Members, Returning users)")
-        fig = px.pie(nvr, names="Segment", values="Customers", hole=0.55,
-                      color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=260), use_container_width=True)
+        st.caption("Active Members: New and Returning over time")
+        adf_split = sd.split_series("Active Member Type", start_date, end_date,
+                                     granularity, base=float(nvr["Customers"].sum()))
+        st.plotly_chart(viz.area(adf_split, height=260), use_container_width=True)
     with bd2:
         tile(st.container(), "Same-day activation", f"{sda['rate']:.1f}%")
         st.caption(f"{viz.fmt_num(sda['same_day'])} of "
@@ -180,18 +213,6 @@ def page_ifam():
                "more. The two overlap, so do not add them. Charts below use "
                "non-overlapping bands.")
 
-    dc1, _ = st.columns([1, 1])
-    with dc1:
-        st.caption("Lifecycle bands")
-        adf = pd.DataFrame({
-            "Status": ["Active", "Sleeper (6–12m)", "Dormant (12m+)", "Never Active", "Deleted"],
-            "Members": [h["active"], h["sleeper_band"], h["dormant"],
-                        h["never_active"], h["deleted"]],
-        })
-        fig = px.pie(adf, names="Status", values="Members", hole=0.55,
-                      color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=280), use_container_width=True)
-
     st.caption("Customer Lifecycle: Visitor → Sign-up → First Purchase → Active → "
                "Sleeper (6 months) → Dormant (12 months) → Deleted.")
     sk = sd.lifecycle_sankey()
@@ -199,22 +220,38 @@ def page_ifam():
                       use_container_width=True)
 
     st.markdown("**RFM behaviour and value**")
-    r1, r2 = st.columns(2)
+    r1, r2, r3 = st.columns(3)
     tile(r1, "CLTV", viz.fmt_idr(h["cltv"]))
     tile(r2, "Customer Spend (D/W/M)", viz.fmt_idr(k["customer_spend"]))
+    tile(r3, "Last Transaction (median days)", f"{sd.recency_median_days()}")
 
     col1, col2 = st.columns(2)
     with col1:
-        st.caption("Frequency Tiers")
-        ft = sd.frequency_tiers()
-        fig = px.bar(ft, x="Tier", y="Members", color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=260), use_container_width=True)
+        st.caption("Recency: days since last purchase")
+        rb = sd.recency_bands()
+        fig = px.bar(rb, x="Days Since Last Purchase", y="Members",
+                      color_discrete_sequence=[viz.CATEGORICAL[0]],
+                      text=rb["Members"].map(viz.fmt_num))
+        fig.update_traces(textposition="outside")
+        fig.update_yaxes(range=[0, rb["Members"].max() * 1.18])
+        st.plotly_chart(bar_chart(fig), use_container_width=True)
+        st.caption("Members who never bought and deleted accounts have no last "
+                   "transaction, so they sit outside this chart.")
     with col2:
-        st.caption("Store Growth YoY")
-        sg = sd.store_growth_yoy()
-        fig = px.bar(sg, x="Store", y="YoY %", color_discrete_sequence=viz.CATEGORICAL)
-        fig.update_xaxes(tickangle=-25)
-        st.plotly_chart(viz.style(fig, height=260), use_container_width=True)
+        st.caption("Frequency: purchases per member")
+        ft = sd.frequency_tiers()
+        fig = px.bar(ft, x="Tier", y="Members",
+                      color_discrete_sequence=[viz.CATEGORICAL[0]],
+                      text=ft["Members"].map(viz.fmt_num))
+        fig.update_traces(textposition="outside")
+        fig.update_yaxes(range=[0, ft["Members"].max() * 1.18])
+        st.plotly_chart(bar_chart(fig), use_container_width=True)
+
+    st.caption("Store Growth YoY")
+    sg = sd.store_growth_yoy()
+    fig = px.bar(sg, x="Store", y="YoY %", color_discrete_sequence=viz.CATEGORICAL)
+    fig.update_xaxes(tickangle=-25)
+    st.plotly_chart(bar_chart(fig), use_container_width=True)
 
     st.divider()
     st.markdown("#### Profile and contactability")
@@ -252,11 +289,19 @@ def page_ifam():
         fig = px.bar(bt, x="Building Type", y="Members", color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=280), use_container_width=True)
 
-    st.caption("Attribute Completeness")
-    ac = sd.attribute_completeness()
-    fig = px.bar(ac, x="Completeness %", y="Attribute", orientation="h",
-                  color_discrete_sequence=viz.CATEGORICAL)
-    st.plotly_chart(viz.style(fig, height=240), use_container_width=True)
+    st.caption("Attribute Completeness and Reachability")
+    stack = sd.attribute_stack()
+    fig = px.bar(stack, x="Members", y="Attribute", color="Status", orientation="h",
+                  barmode="stack",
+                  category_orders={"Status": ["Reachable", "Complete, opted out", "Missing"]},
+                  color_discrete_sequence=[viz.CATEGORICAL[0], viz.CATEGORICAL[2], viz.GRID])
+    st.plotly_chart(bar_chart(fig, height=260, category_axis="y"), use_container_width=True)
+    st.caption("Reachable applies subscribe status on top of completeness: a filled-in "
+               "phone number the member unsubscribed from is not reachable.")
+    ar = sd.attribute_reachability()
+    st.dataframe(ar[["Attribute", "Completeness %", "Complete Members", "Opt-in %",
+                     "Reachable Members"]].sort_values("Reachable Members", ascending=False),
+                 hide_index=True, use_container_width=True)
 
     over_time("members", ["Lifecycle", "Member Category", "Channel", "Store"],
               base=42_000, label="Members over time")
@@ -264,57 +309,92 @@ def page_ifam():
 # ============================================================ 2. COMMERCE PERFORMANCE
 def page_commerce():
     st.subheader("Item Level")
+
+    # One filter row above everything it scopes, rather than a control per card.
+    q = st.text_input("Item filter", placeholder=sd.ITEM_CODE_HINT, key="item_query")
+    picked = sd.item_search(q)
+    if q and not picked:
+        st.info("Nothing matches that code. Clear the box to see every item.")
+        picked = sd.item_search("")
+    if q:
+        st.caption(f"{len(picked)} of {len(sd.ITEM_CODES)} items: {', '.join(picked)}")
+
+    items = sd.top_items()
+    items = items[items["Item"].isin(picked)]
     col1, col2 = st.columns(2)
     with col1:
         st.caption("Top Items by Units Sold")
-        ti = sd.top_items().sort_values("Units Sold")
+        ti = items.sort_values("Units Sold")
         fig = px.bar(ti, x="Units Sold", y="Item", orientation="h",
                       color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
     with col2:
         st.caption("Top Items by Revenue")
-        ti2 = sd.top_items().sort_values("Revenue")
+        ti2 = items.sort_values("Revenue")
         fig = px.bar(ti2, x="Revenue", y="Item", orientation="h",
                       color_discrete_sequence=[viz.CATEGORICAL[1]])
         st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
 
     col1, col2 = st.columns([3, 2])
     with col1:
-        st.caption("Frequently Bought Together: co-occurrence matrix")
-        st.plotly_chart(viz.heatmap(sd.fbt_matrix()), use_container_width=True)
+        mq = st.text_input("Item", placeholder=sd.ITEM_CODE_HINT, key="fbt_matrix_item")
+        focus = sd.fbt_resolve(mq)
+        if mq and not focus:
+            st.caption(f"No basket data for that code. Try {', '.join(sd.FBT_ITEMS)}.")
+        if focus:
+            st.caption(f"Frequently Bought Together: what shares a basket with {focus}")
+            ff = sd.fbt_focus(focus)
+            fig = px.bar(ff, x="Co-occurrence", y="Item", orientation="h",
+                          color_discrete_sequence=viz.CATEGORICAL)
+            # axis titles would sit on top of the marks at this margin, and the
+            # caption already names both axes
+            fig.update_layout(xaxis_title=None, yaxis_title=None)
+            fig.update_yaxes(automargin=True)
+            st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
+        else:
+            st.caption("Frequently Bought Together: co-occurrence matrix")
+            st.plotly_chart(viz.heatmap(sd.fbt_matrix()), use_container_width=True)
     with col2:
         st.caption("Campaign Lift vs Baseline")
         cl = sd.campaign_lift()
         fig = px.bar(cl, x="Campaign", y="Lift %", color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=340), use_container_width=True)
-
     st.caption("Frequently Bought Together: top combinations (Article/SPR)")
+    cq = st.text_input("Item", placeholder=sd.ITEM_CODE_HINT, key="fbt_combo_item")
+    combo_focus = sd.fbt_resolve(cq)
+    if cq and not combo_focus:
+        st.caption(f"No basket data for that code. Try {', '.join(sd.FBT_ITEMS)}.")
     fv0, fv1, fv2 = st.columns([1, 2, 1])
     combo_size = fv0.selectbox("Set size", [2, 3, 4],
                                 format_func=lambda n: {2: "Pairs (2)", 3: "Triplets (3)", 4: "Quadruplets (4)"}[n])
     fbt_view = fv1.radio("View", ["Top combinations (bundle candidates)", "Weakest combinations (to promote)"],
                           horizontal=True, key="fbt_view")
-    combos = sd.fbt_ntuples(combo_size)
-    max_n = int(combos["Co-occurrence"].max())
-    n_threshold = fv2.number_input("Min. co-occurrence (N)", min_value=0, max_value=max_n,
-                                    value=min(50, max_n), step=10)
-    if fbt_view.startswith("Top"):
-        shown = combos[combos["Co-occurrence"] >= n_threshold].sort_values("Co-occurrence").tail(10)
-        st.caption(f"{combo_size}-item sets co-occurring ≥ {n_threshold} times within the period "
-                   f"({granularity})")
+    combos = sd.fbt_combinations(combo_size, combo_focus or "")
+    scope = f" containing {focus}" if focus else ""
+    if combos.empty:
+        st.info(f"No {combo_size}-item sets{scope}. Try a smaller set size.")
     else:
-        shown = combos.sort_values("Co-occurrence", ascending=False).tail(10)
-        st.caption(f"Weakest {combo_size}-item sets within the period ({granularity}) "
-                   "as promotion candidates")
-    if shown.empty:
-        st.info("No combinations meet this threshold. Lower N.")
-    else:
-        fig = px.bar(shown, x="Co-occurrence", y="Pair", orientation="h",
-                      color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
+        max_n = int(combos["Co-occurrence"].max())
+        n_threshold = fv2.number_input("Min. co-occurrence (N)", min_value=0, max_value=max_n,
+                                        value=min(50, max_n), step=10)
+        if fbt_view.startswith("Top"):
+            shown = combos[combos["Co-occurrence"] >= n_threshold].sort_values("Co-occurrence").tail(10)
+            st.caption(f"{combo_size}-item sets{scope} co-occurring ≥ {n_threshold} times within "
+                       f"the period ({granularity})")
+        else:
+            shown = combos.sort_values("Co-occurrence", ascending=False).tail(10)
+            st.caption(f"Weakest {combo_size}-item sets{scope} within the period ({granularity}) "
+                       "as promotion candidates")
+        if shown.empty:
+            st.info("No combinations meet this threshold. Lower N.")
+        else:
+            fig = px.bar(shown, x="Co-occurrence", y="Pair", orientation="h",
+                          color_discrete_sequence=viz.CATEGORICAL)
+            st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
 
+    measure = st.selectbox("Measure", list(sd.ITEM_MEASURES), key="item_measure")
     over_time("item", ["Item", "Category (HF / IF)", "Channel", "Segment"],
-              base=4_200, label="Units sold over time")
+              base=sd.ITEM_MEASURES[measure], label=f"{measure} over time")
 
     st.divider()
     st.subheader("Transaction Level")
@@ -351,17 +431,19 @@ def page_commerce():
                       color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=260, show_legend=False), use_container_width=True)
 
+    ts = sd.transaction_sankey()
+    st.caption(f"Transaction path: channel → basket contents → basket outcome. "
+               f"{viz.fmt_num(ts['total'])} transactions, each counted once at every stage. "
+               "Mixed means the basket held both food and home furnishing lines.")
+    st.plotly_chart(viz.sankey(ts["labels"], ts["source"], ts["target"], ts["value"],
+                                columns=ts["columns"]), use_container_width=True)
+
     over_time("txn", ["Category (HF / IF)", "Channel", "Segment", "Payment Method", "Store"],
               base=6_800, label="Transactions over time")
 
 # ============================================================ 3. MAPS -- SPATIAL
 def page_maps():
     st.subheader("Spatial Analysis")
-    dp = sd.delivery_perf()
-    m1, m2, m3 = st.columns(3)
-    tile(m1, "On-time Delivery Rate", f"{dp.loc[0,'Value']:.1f}%")
-    tile(m2, "Avg Delivery Days", f"{dp.loc[1,'Value']:.1f}")
-    tile(m3, "Damage Rate", f"{dp.loc[2,'Value']:.1f}%")
 
     # spec: boundaries follow village, sub-district and district lines
     LEVEL_LABEL = {"Village": "Village (Kelurahan/Desa)",
@@ -375,6 +457,15 @@ def page_maps():
     view = sd.map_center(level)
     pins = sd.STORE_PINS
 
+    ak = sd.area_txn_kpis(level)
+    m1, m2, m3, m4 = st.columns(4)
+    tile(m1, "Transactions", viz.fmt_num(ak["transactions"]))
+    tile(m2, "Net Sales", viz.fmt_idr(ak["net_sales"]))
+    tile(m3, "Average Basket Size", f"{ak['avg_basket']:.2f}")
+    tile(m4, "Average Ticket Size", viz.fmt_idr(ak["avg_ticket"]))
+    st.caption(f"Totalled over the {ak['areas']} areas on the map, "
+               f"{viz.fmt_num(ak['members'])} members.")
+
     if sup["suppressed"]:
         st.caption(f"{sup['suppressed']} areas hidden for holding fewer than "
                    f"{sup['floor']} members.")
@@ -385,25 +476,26 @@ def page_maps():
                      use_container_width=True)
 
     st.caption("Transactions by area")
-    txn_metric = st.radio("Metric", ["Transactions", "Net Sales", "Avg Basket Size",
-                                      "Avg Ticket Size"], horizontal=True, key="maps_poly_metric")
+    txn_metric = st.radio("Metric", sd.AREA_TXN_METRICS, horizontal=True,
+                           key="maps_poly_metric")
     st.plotly_chart(viz.choropleth(geojson, poly, txn_metric, view=view, pins=pins,
                                     hover=["Members"]),
                      use_container_width=True)
 
-    st.caption("Delivery by area")
-    del_metric = st.radio("Rate", ["On-time Delivery Rate", "Avg Delivery Days", "Damage Rate"],
-                           horizontal=True, key="maps_delivery_metric")
-    st.plotly_chart(viz.choropleth(geojson, poly, del_metric, height=380, view=view, pins=pins,
-                                    hover=["Transactions"]),
-                     use_container_width=True)
-    st.caption("On Avg Delivery Days and Damage Rate, darker means worse.")
+    st.caption(f"Every {level.lower()} on the maps above, ranked by transactions")
+    at = sd.area_metrics_table(level)
+    at_show = at.copy()
+    for c in ("Members", "Transactions"):
+        at_show[c] = at_show[c].map(viz.fmt_num)
+    for c in ("Net Sales", "Avg Ticket Size"):
+        at_show[c] = at_show[c].map(viz.fmt_idr)
+    at_show["Avg Basket Size"] = at_show["Avg Basket Size"].map(lambda v: f"{v:.2f}")
+    st.dataframe(at_show, hide_index=True, use_container_width=True, height=280)
     st.caption(f"Boundaries: {sd.BOUNDARY_ATTRIBUTION[level]}")
 
     st.caption("Transactions by Region")
     rt = sd.region_transactions()
-    metric_pick = st.radio("Metric", ["Transactions", "Net Sales", "Avg Basket Size", "Avg Ticket Size"],
-                            horizontal=True, key="maps_txn_metric")
+    metric_pick = st.radio("Metric", sd.AREA_TXN_METRICS, horizontal=True, key="maps_txn_metric")
     if metric_pick in ("Net Sales", "Avg Ticket Size"):
         fmt = viz.fmt_idr
     elif metric_pick == "Avg Basket Size":
@@ -426,6 +518,57 @@ def page_maps():
     over_time("area", ["Region", "Store", "Category (HF / IF)"],
               base=6_800, label="Transactions over time by area")
 
+    st.divider()
+    st.subheader("Member Demographics by Area")
+    d1, d2 = st.columns([2, 1])
+    attribute = d1.radio("Attribute", list(sd.AREA_DEMOGRAPHICS), horizontal=True,
+                          key="maps_demo_attr")
+    category = d2.selectbox("Map this band", sd.AREA_DEMOGRAPHICS[attribute],
+                             key="maps_demo_cat")
+
+    dc1, dc2 = st.columns(2)
+    with dc1:
+        st.caption(f"{attribute} mix, largest areas first")
+        mix = sd.area_demographic_mix(level, attribute)
+        # Pin both orders: the bands are ordinal, and a colour has to follow its
+        # band rather than whichever band happens to appear first in the frame.
+        fig = px.bar(mix, x="Share %", y="Area", color=attribute, orientation="h",
+                      barmode="stack", color_discrete_sequence=viz.CATEGORICAL,
+                      category_orders={attribute: sd.AREA_DEMOGRAPHICS[attribute],
+                                       "Area": list(dict.fromkeys(mix["Area"]))[::-1]})
+        fig.update_layout(xaxis_title=None, yaxis_title=None)
+        fig.update_xaxes(range=[0, 100], ticksuffix="%")
+        fig.update_yaxes(automargin=True)
+        st.plotly_chart(viz.style(fig, height=380, show_legend=True), use_container_width=True)
+    with dc2:
+        st.caption(f"Share of members: {category}")
+        share = sd.area_demographic_share(level, attribute, category)
+        st.plotly_chart(viz.choropleth(geojson, share, "Share %", height=380, view=view,
+                                        pins=pins, hover=["Members"]),
+                         use_container_width=True)
+
+    dsup = sd.area_demographic_suppression(level, attribute)
+    st.caption(f"Cross-tabs suppress any area/{attribute.lower()} cell under "
+               f"{dsup['floor']} members: {dsup['suppressed']} of {dsup['cells']} cells are "
+               "hidden here, so the bands do not add back to the area total. Member "
+               "locations are never plotted individually.")
+
+    st.divider()
+    st.subheader("Delivery")
+    dp = sd.delivery_perf()
+    v1, v2, v3 = st.columns(3)
+    tile(v1, "On-time Delivery Rate", f"{dp.loc[0,'Value']:.1f}%")
+    tile(v2, "Avg Delivery Days", f"{dp.loc[1,'Value']:.1f}")
+    tile(v3, "Damage Rate", f"{dp.loc[2,'Value']:.1f}%")
+
+    st.caption("Delivery by area")
+    del_metric = st.radio("Rate", ["On-time Delivery Rate", "Avg Delivery Days", "Damage Rate"],
+                           horizontal=True, key="maps_delivery_metric")
+    st.plotly_chart(viz.choropleth(geojson, poly, del_metric, height=380, view=view, pins=pins,
+                                    hover=["Transactions"]),
+                     use_container_width=True)
+    st.caption("On Avg Delivery Days and Damage Rate, darker means worse.")
+
 # ============================================================ 4. COUPON
 def page_coupon():
     st.subheader("Coupon")
@@ -433,8 +576,12 @@ def page_coupon():
     c1, c2, c3, c4 = st.columns(4)
     tile(c1, "Coupons Issued", viz.fmt_num(cinfo["issued"]))
     tile(c2, "Redemption Rate", f"{cinfo['redemption_rate']:.1f}%")
-    tile(c3, "Unredeemed / Expired", viz.fmt_num(cinfo["expired"]))
+    tile(c3, "Unredemption Rate", f"{cinfo['unredemption_rate']:.1f}%")
     tile(c4, "Avg Time-to-Redeem", "6.4 days")
+    st.caption(f"Unredemption Rate covers coupons that expired or were cancelled: "
+               f"{viz.fmt_num(cinfo['expired'])} expired and "
+               f"{viz.fmt_num(cinfo['cancelled'])} cancelled of "
+               f"{viz.fmt_num(cinfo['issued'])} issued.")
 
     col1, col2 = st.columns([2, 3])
     with col1:
@@ -447,10 +594,29 @@ def page_coupon():
         fig = px.bar(cu, x="Coupon Type", y="Uplift %", color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
 
-    st.caption("Coupons Issued by Type")
-    ct = sd.coupon_type_breakdown()
-    fig = px.bar(ct, x="Coupon Type", y="Issued", color_discrete_sequence=viz.CATEGORICAL)
-    st.plotly_chart(viz.style(fig, height=260), use_container_width=True)
+    st.markdown("**Coupon lifecycle: Create → Verify → Redeem**")
+    # ponytail: the stage chart already carries created coupons per type, so it
+    # replaces the standalone "Coupons Issued by Type" bar rather than repeating it.
+    type_pick = st.selectbox("Coupon type", sd.COUPON_TYPES,
+                             index=sd.COUPON_TYPES.index("Discount Basket"),
+                             key="coupon_lifecycle_type")
+    lc1, lc2 = st.columns([2, 3])
+    with lc1:
+        st.caption(f"{type_pick}: Create → Verify → Redeem")
+        clf = sd.coupon_lifecycle_funnel(type_pick)
+        st.plotly_chart(viz.funnel(clf["stage"].tolist(), clf["value"].tolist()),
+                        use_container_width=True)
+    with lc2:
+        st.caption("Coupons at each stage, by coupon type")
+        cl = sd.coupon_lifecycle()
+        fig = px.bar(cl, x="Stage", y="Coupons", color="Coupon Type", barmode="group",
+                     text=cl["Coupons"].map(viz.fmt_num),
+                     color_discrete_sequence=viz.CATEGORICAL)
+        fig.update_traces(textposition="outside")
+        fig.update_yaxes(range=[0, cl["Coupons"].max() * 1.18])
+        st.plotly_chart(viz.style(fig, height=320, show_legend=True), use_container_width=True)
+    st.caption("Discount Basket verifies the basket at the till, so it loses more "
+               "coupons between create and verify than Continuity does.")
 
     over_time("coupon", ["Coupon Type", "Store", "Channel"],
               base=48_000, label="Coupons over time")
@@ -509,7 +675,7 @@ def page_campaign():
 
     st.divider()
     st.subheader("Channel Detail")
-    channel_pick = st.radio("Channel", ["Email", "WhatsApp", "App/Web Push", "Architect"], horizontal=True)
+    channel_pick = st.radio("Channel", sd.COMMS_CHANNELS + ["Architect"], horizontal=True)
 
     if channel_pick == "Email":
         ef = sd.email_funnel()
@@ -540,25 +706,31 @@ def page_campaign():
         st.caption("WhatsApp Blast Funnel: Sent → Delivered → Read → Clicked")
         st.plotly_chart(viz.funnel(wf["stage"].tolist(), wf["value"].tolist()), use_container_width=True)
 
-    elif channel_pick == "App/Web Push":
-        pf = sd.push_funnel()
+    elif channel_pick in sd.PUSH_CHANNELS:
+        pf = sd.push_funnel(channel_pick)
         stg = dict(zip(pf["stage"], pf["value"]))
         e1, e2, e3, e4 = st.columns(4)
         tile(e1, "Sent", viz.fmt_num(stg["Sent"]))
         tile(e2, "Delivery Rate", f"{stg['Delivered'] / stg['Sent'] * 100:.1f}%")
         tile(e3, "Open Rate", f"{stg['Opened'] / stg['Delivered'] * 100:.1f}%")
         tile(e4, "Click-Through Rate", f"{stg['Clicked'] / stg['Delivered'] * 100:.1f}%")
-        st.caption("App/Web Push Funnel: Sent → Delivered → Opened → Clicked")
+        st.caption(f"{channel_pick} Funnel: Sent → Delivered → Opened → Clicked")
         st.plotly_chart(viz.funnel(pf["stage"].tolist(), pf["value"].tolist()), use_container_width=True)
 
     else:  # Architect
         ajk = sd.architect_kpis()
         e1, e2, e3, e4 = st.columns(4)
-        tile(e1, "Entered", viz.fmt_num(ajk["entered"]))
-        tile(e2, "Completed", viz.fmt_num(ajk["completed"]))
-        tile(e3, "Drop Rate", f"{ajk['drop_rate']:.1f}%")
-        tile(e4, "AOV", viz.fmt_idr(ajk["aov"]))
-        st.caption("Architect Triggered Journey: Entered → Completed")
+        tile(e1, "Triggered", viz.fmt_num(ajk["triggered"]))
+        tile(e2, "Sent", viz.fmt_num(ajk["sent"]))
+        tile(e3, "Delivered", viz.fmt_num(ajk["delivered"]))
+        tile(e4, "Entered", viz.fmt_num(ajk["entered"]))
+        e5, e6, e7, e8 = st.columns(4)
+        tile(e5, "Completed", viz.fmt_num(ajk["completed"]))
+        tile(e6, "Delivery Rate", f"{ajk['delivery_rate']:.1f}%")
+        tile(e7, "Drop Rate", f"{ajk['drop_rate']:.1f}%")
+        tile(e8, "AOV", viz.fmt_idr(ajk["aov"]))
+        st.caption("Architect Triggered Journey: Triggered → Sent → Delivered → "
+                   "Entered → Completed")
         aj = sd.architect_journey()
         st.plotly_chart(viz.funnel(aj["stage"].tolist(), aj["value"].tolist()), use_container_width=True)
 
@@ -589,9 +761,25 @@ def page_web():
     tile(n3, "Avg Engagement Time", f"{ge['avg_engagement_time_s']}s")
     tile(n4, "Views", viz.fmt_num(ge["views"]))
 
-    st.caption("Ecommerce Funnel")
-    ecf = sd.ecommerce_funnel()
-    st.plotly_chart(viz.funnel(ecf["stage"].tolist(), ecf["value"].tolist()), use_container_width=True)
+    st.caption("Engagement Funnel: View Item → Add to Cart")
+    enf = sd.engagement_funnel()
+    st.plotly_chart(viz.funnel(enf["stage"].tolist(), enf["value"].tolist()),
+                     use_container_width=True)
+
+    st.divider()
+    st.subheader("Conversion")
+    ck = sd.conversion_kpis()
+    v1, v2, v3, v4 = st.columns(4)
+    tile(v1, "Purchases", viz.fmt_num(ck["purchases"]))
+    tile(v2, "Session Conversion Rate", f"{ck['conversion_rate']:.1f}%")
+    tile(v3, "Checkout Completion Rate", f"{ck['checkout_completion']:.1f}%")
+    tile(v4, "Cart Abandonment Rate", f"{ck['cart_abandonment']:.1f}%")
+
+    st.caption("Checkout Funnel: Begin Checkout → Add Shipping Info → "
+               "Add Payment Info → Purchase")
+    chk = sd.checkout_funnel()
+    st.plotly_chart(viz.funnel(chk["stage"].tolist(), chk["value"].tolist()),
+                    use_container_width=True)
 
     st.divider()
     st.subheader("Retention")

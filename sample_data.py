@@ -30,14 +30,35 @@ REAL_PRODUCT_SEGMENTS = ["HF", "IF", "Both", "PRA", "PA"]
 # HFB / PRA / PA / Article / Market Hall / Showroom / Rooms. The filter previously
 # offered only the five product segments above, so Market Hall, Showroom and the room
 # breakdown were unreachable.
-REAL_ROOMS = ["Bedroom", "Living Room", "Dining Room", "Kitchen", "Bathroom", "Multiple Rooms"]
+# Home Furnishing splits into two selling areas. Rooms sit inside Showroom;
+# Market Hall is not divided by room.
+SHOWROOM_ROOMS = ["Living Room", "Bedroom", "Kitchen"]
+REAL_ROOMS = SHOWROOM_ROOMS
 REAL_CATEGORIES = (
     ["Food (IF)", "Home Furnishing (HF)", "Both", "HFB", "PRA", "PA", "Article"]
     + ["Market Hall", "Showroom"]
-    + [f"Room: {r}" for r in REAL_ROOMS]
+    + [f"Showroom: {r}" for r in SHOWROOM_ROOMS]
 )
-REAL_LIFECYCLE_STATUS = ["Active", "At Risk", "Sleeper", "Churned", "Custom buyer"]
+# The Segment filter. "IFAM by segment" drills into the loyalty tiers rather than
+# splitting members in two, so it sits alongside the flat IFAM / NON IFAM cut.
+REAL_SEGMENTS = ["IFAM", "NON IFAM", "Custom buyer", "IFAM by segment"]
 REAL_AGE_GROUPS = ["18-24", "25-34", "35-44", "45-54", "55-64", "65+", "Unknown"]
+
+# Kota/kabupaten grouped by Primary Market Area. PMA is the catchment the stores
+# actually draw from; everything else is served but not planned against. Names
+# match the ids in data/jabodetabek_adm2.geojson so the map and the filter agree.
+PMA_DISTRICTS = [
+    "Kota Jakarta Pusat", "Kota Jakarta Selatan", "Kota Jakarta Barat",
+    "Kota Jakarta Timur", "Kota Jakarta Utara", "Kota Tangerang",
+    "Kota Tangerang Selatan", "Kota Depok", "Kota Bekasi",
+]
+NON_PMA_DISTRICTS = ["Bekasi", "Bogor", "Kota Bogor", "Tangerang", "Kepulauan Seribu"]
+REGION_GROUPS = {"PMA": PMA_DISTRICTS, "Non-PMA": NON_PMA_DISTRICTS}
+
+
+def market_area(district: str) -> str:
+    """Which side of the Primary Market Area line a kota/kabupaten falls on."""
+    return "PMA" if district in PMA_DISTRICTS else "Non-PMA"
 
 # Data window the mockup pretends to cover.
 DATA_MIN_DATE = date(2022, 9, 1)
@@ -93,6 +114,7 @@ NO_BUDGET_METRICS = {
     "Unsubscribes", "Bounces / Spam", "Spam Reports", "App Uninstalls",
     "Never Active Members", "Deleted Account Members", "Dormant Members",
     "Sleeper Members", "Unredeemed / Expired", "Returned Transactions",
+    "Last Transaction (median days)",
 }
 
 
@@ -101,7 +123,10 @@ def _rng():
 
 
 def kpi_deltas(label: str) -> tuple[str, str]:
-    """The two comparison lines every scorecard carries: vs budget, vs last year.
+    """The comparison lines a scorecard carries: vs budget, vs last year.
+
+    Returns None for the budget line on metrics nobody plans for, so the caller
+    omits the line rather than printing an apology for its absence.
 
     ponytail: variance is derived from a CRC of the label rather than a 50-row
     lookup table — stable across runs and processes, one function to maintain.
@@ -112,13 +137,13 @@ def kpi_deltas(label: str) -> tuple[str, str]:
     vs_ly = rng.uniform(-8, 22)
     ly = f"{vs_ly:+.1f}% vs LY"
     if label in NO_BUDGET_METRICS:
-        return "no budget set", ly
+        return None, ly          # caller renders no budget line at all
     return f"{rng.uniform(-12, 14):+.1f}% vs budget", ly
 
 
 @st.cache_data
 def trend_series(start_date: date, end_date: date, granularity: str) -> pd.DataFrame:
-    """Sales Actual vs Goal trend, bucketed over the selected Date Range
+    """Sales vs Budget trend, bucketed over the selected Date Range
     filter at the selected Granularity — the two controls that actually
     reshape this chart."""
     rng = _rng()
@@ -131,7 +156,7 @@ def trend_series(start_date: date, end_date: date, granularity: str) -> pd.DataF
     base = 15_000_000 * (span_days / 30)  # scales with the selected window length
     actual = base * (1 + rng.normal(0, 0.08, n)).cumsum() / np.arange(1, n + 1) * np.linspace(0.85, 1.15, n)
     goal = np.linspace(base * 0.95, base * 1.05, n)
-    return pd.DataFrame({"period": idx, "Actual": actual, "Goal": goal})
+    return pd.DataFrame({"period": idx, "Actual": actual, "Budget": goal})
 
 
 # Split dimensions available to the "over time" block on each page. One generator
@@ -140,11 +165,12 @@ def trend_series(start_date: date, end_date: date, granularity: str) -> pd.DataF
 SPLIT_DIMENSIONS = {
     "Category (HF / IF)": ["IKEA Food (IF)", "Store Sales (HF)"],
     "Channel": ["Offline", "Web", "App"],
-    "Segment": ["IFAM", "Non-IFAM"],
+    "Segment": ["IFAM", "NON IFAM"],
     "Payment Method": ["Cash", "Card", "E-Wallet", "Credit"],
     "Store": REAL_STORES,
     "Region": REAL_AREA_GROUPING,
     "Lifecycle": ["Active", "Sleeper", "Dormant", "Never Active"],
+    "Active Member Type": ["New Members", "Returning Members"],
     "Member Category": ["Food only", "HF only", "Both"],
     "Coupon Type": ["Continuity", "Discount Basket"],
     "Activity": ["Treasure Hunt", "Punch", "Free Coffee", "Event", "Content Creator"],
@@ -218,11 +244,11 @@ def combo_series(metric: str, start_date: date, end_date: date,
     ifam = base * rng.uniform(0.82, 1.18, n)
     df = pd.DataFrame({"period": idx, "IFAM": ifam})
     if cfg.get("ifam_only"):
-        df["Non-IFAM"] = 0.0
+        df["NON IFAM"] = 0.0
     else:
-        df["Non-IFAM"] = base * rng.uniform(1.5, 2.4, n)
+        df["NON IFAM"] = base * rng.uniform(1.5, 2.4, n)
     if cfg["contribution"]:
-        df["Contribution %"] = (df["IFAM"] / (df["IFAM"] + df["Non-IFAM"]) * 100).round(1)
+        df["Contribution %"] = (df["IFAM"] / (df["IFAM"] + df["NON IFAM"]) * 100).round(1)
     df["LY Index"] = rng.uniform(88, 124, n).round(1)
     return df
 
@@ -250,16 +276,19 @@ def sales_tree_kpis() -> dict:
 
 @st.cache_data
 def sales_tree_treemap() -> pd.DataFrame:
-    # IF = IKEA Food; HF rooms = Market Hall, Bedroom, Living Room, Kitchen, Multiple Rooms
-    cats = {
-        "IKEA Food (IF)": ["IKEA Food"],
-        "Store Sales (HF)": ["Market Hall", "Bedroom", "Living Room", "Kitchen", "Multiple Rooms"],
-    }
+    """Three levels: Category, then selling area, then room.
+
+    Only Showroom is divided by room. Market Hall and IKEA Food are leaves, so
+    their Room repeats the area name to keep the treemap path well formed.
+    """
     rng = _rng()
-    rows = []
-    for cat, subs in cats.items():
-        for sub in subs:
-            rows.append({"Category": cat, "Subcategory": sub, "Sales": int(rng.uniform(3e8, 2.2e9))})
+    rows = [{"Category": "IKEA Food (IF)", "Area": "IKEA Food", "Room": "IKEA Food",
+             "Sales": int(rng.uniform(3e8, 2.2e9))},
+            {"Category": "Store Sales (HF)", "Area": "Market Hall", "Room": "Market Hall",
+             "Sales": int(rng.uniform(3e8, 2.2e9))}]
+    for room in SHOWROOM_ROOMS:
+        rows.append({"Category": "Store Sales (HF)", "Area": "Showroom", "Room": room,
+                     "Sales": int(rng.uniform(3e8, 2.2e9))})
     return pd.DataFrame(rows)
 
 
@@ -271,7 +300,7 @@ def new_vs_returning() -> pd.DataFrame:
     on Monday and makes their first ever purchase the following week. Same-day
     activation is a separate KPI; see same_day_activation().
     """
-    return pd.DataFrame({"Segment": ["New Members", "Returning users"],
+    return pd.DataFrame({"Segment": ["New Members", "Returning Members"],
                          "Customers": [4_100, 6_700]})
 
 
@@ -346,8 +375,10 @@ def attribute_completeness() -> pd.DataFrame:
 
 @st.cache_data
 def frequency_tiers() -> pd.DataFrame:
+    """Members by purchase count in the period. Tier labels are the counts
+    themselves, so the axis reads as a scale rather than as five names."""
     return pd.DataFrame({
-        "Tier": ["0 (Never active)", "1 (New/One-time)", "2-3 (Occasional)", "4-6 (Regular)", "7+ (High-value)"],
+        "Tier": ["0", "1", "2-3", "4-6", "7+"],
         "Members": [9_800, 12_600, 11_200, 6_100, 2_300],
     })
 
@@ -356,6 +387,161 @@ def frequency_tiers() -> pd.DataFrame:
 def store_growth_yoy() -> pd.DataFrame:
     rng = _rng()
     return pd.DataFrame({"Store": REAL_STORES, "YoY %": rng.normal(4, 8, len(REAL_STORES)).round(1)})
+
+
+# ---------- 1c. Segment filter, market area, rooms, recency, reachability ----------
+
+# What the Segment filter offers. "IFAM by segment" fans the IFAM base out into its
+# own sub-segments; the other four are whole-population cuts.
+SEGMENT_FILTER = ["All"] + REAL_SEGMENTS
+
+# Primary Market Area. The kota inside the Jabodetabek urban ring sit within a short
+# drive of a store, so they carry the store's primary catchment; the outer kabupaten
+# and Kota Bogor are served but not primary. Names are exactly the kabupaten/kota in
+# data/jabodetabek_adm2.geojson, so the filter and the choropleth speak one
+# vocabulary (demo() asserts the two lists still cover it exactly).
+PMA_AREAS = [
+    "Kota Jakarta Pusat", "Kota Jakarta Utara", "Kota Jakarta Barat",
+    "Kota Jakarta Selatan", "Kota Jakarta Timur",
+    "Kota Tangerang", "Kota Tangerang Selatan", "Kota Depok", "Kota Bekasi",
+]
+NON_PMA_AREAS = ["Tangerang", "Bekasi", "Bogor", "Kota Bogor", "Kepulauan Seribu"]
+AREA_GROUPS = {"PMA": PMA_AREAS, "Non-PMA": NON_PMA_AREAS}
+
+
+# Labelled so one flat multiselect still shows which areas are primary catchment.
+REGION_CHOICES = ([f"PMA · {a}" for a in PMA_DISTRICTS]
+                  + [f"Non-PMA · {a}" for a in NON_PMA_DISTRICTS])
+
+
+def region_area(choice: str) -> str:
+    """Strip the group prefix off a REGION_CHOICES entry."""
+    return choice.split(" · ", 1)[1]
+
+
+def region_options(group: str = "All") -> list[str]:
+    """Kota/kabupaten belonging to one market-area group, or all of them."""
+    return AREA_GROUPS.get(group, PMA_AREAS + NON_PMA_AREAS)
+
+
+# Round placeholders for the IFAM slice of the sales tree. IFAM members shop a
+# bigger basket, which is the one relationship worth keeping honest here.
+IFAM_SALES_SHARE = 0.35
+IFAM_VISITOR_SHARE = 0.30
+
+
+@st.cache_data
+def ifam_sales_tree_kpis() -> dict:
+    """The Sales Tree scorecards restricted to IFAM members.
+
+    ponytail: scaled off sales_tree_kpis() rather than generated separately, so the
+    IFAM slice can never exceed the total it is a slice of.
+    """
+    k = sales_tree_kpis()
+    visitors = int(k["visitors"] * IFAM_VISITOR_SHARE)
+    transactions = int(k["transactions"] * IFAM_SALES_SHARE)
+    customers = int(transactions / 1.15)
+    sales_actual = k["sales_actual"] * IFAM_SALES_SHARE
+    items_sold = int(transactions * k["avg_basket"] * BENCH["ifam_articles_mult"])
+    return dict(
+        visitors=visitors, customers=customers, transactions=transactions,
+        sales_actual=sales_actual,
+        conversion_rate=customers / visitors * 100,
+        avg_check=sales_actual / transactions,
+        items_sold=items_sold,
+        avg_basket=items_sold / transactions,
+        avg_price_item=sales_actual / items_sold,
+        customer_spend=sales_actual / customers,
+    )
+
+
+@st.cache_data
+def recency_bands() -> pd.DataFrame:
+    """Members by days since their last purchase.
+
+    Derived from the lifecycle buckets so the two can never disagree: the first four
+    bands are the active base (bought within 180 days), then the 6-12 month sleeper
+    band, then everyone dormant. Members who never bought and deleted accounts have
+    no last transaction, so they are out of scope here.
+    """
+    h = ifam_member_health()
+    active = h["active"]
+    shares = [0.27, 0.24, 0.22]
+    early = [int(active * s) for s in shares]
+    early.append(active - sum(early))          # last band absorbs the rounding
+    return pd.DataFrame({
+        "Days Since Last Purchase": ["0-30", "31-60", "61-90", "91-180", "181-365", "365+"],
+        "Members": early + [h["sleeper_band"], h["dormant"]],
+    })
+
+
+# Upper edge of each recency band, for the median interpolation below.
+_RECENCY_EDGES = [0, 30, 60, 90, 180, 365, 730]
+
+
+def recency_median_days() -> int:
+    """Median days since last purchase.
+
+    ponytail: interpolated inside the band that crosses the halfway mark, rather
+    than simulating a last-purchase date per member to take a real median.
+    """
+    df = recency_bands()
+    counts = df["Members"].to_numpy()
+    half = counts.sum() / 2
+    seen = 0
+    for i, c in enumerate(counts):
+        if seen + c >= half:
+            lo, hi = _RECENCY_EDGES[i], _RECENCY_EDGES[i + 1]
+            return int(lo + (hi - lo) * (half - seen) / c)
+        seen += c
+    return _RECENCY_EDGES[-1]
+
+
+def attribute_stack() -> pd.DataFrame:
+    # Uncached on purpose: a cheap reshape of an already-cached frame.
+    """attribute_reachability() reshaped into three stacked bands per attribute.
+
+    The bands partition the whole member base, so a stacked bar reads as "of every
+    member, this many are reachable, this many gave the field but opted out, this
+    many never gave it".
+    """
+    ar = attribute_reachability()
+    total = customer_group_profile()["total_members"]
+    rows = []
+    for _, r in ar.iterrows():
+        reachable = int(r["Reachable Members"])
+        rows += [
+            {"Attribute": r["Attribute"], "Status": "Reachable", "Members": reachable},
+            {"Attribute": r["Attribute"], "Status": "Complete, opted out",
+             "Members": int(r["Complete Members"]) - reachable},
+            {"Attribute": r["Attribute"], "Status": "Missing",
+             "Members": total - int(r["Complete Members"])},
+        ]
+    return pd.DataFrame(rows)
+
+
+@st.cache_data
+def attribute_reachability() -> pd.DataFrame:
+    """Completeness and reach in one frame, per attribute.
+
+    Completeness alone overstates who you can actually contact: a phone number the
+    member has unsubscribed from is filled in but unreachable. Reachable Members
+    applies the subscribe status on top of completeness. Postal address carries no
+    subscribe flag, so its opt-in is 100%.
+    """
+    total = customer_group_profile()["total_members"]
+    sub = subscribe_status().set_index("Channel")
+    opt_in = {
+        "Phone": sub.loc["Phone", "Subscribed"] / sub.loc["Phone"].sum(),
+        "Email": sub.loc["Email", "Subscribed"] / sub.loc["Email"].sum(),
+        "Postal Address": 1.0,
+    }
+    ac = attribute_completeness().copy()
+    ac["Opt-in %"] = ac["Attribute"].map(lambda a: round(opt_in[a] * 100, 1))
+    ac["Complete Members"] = (total * ac["Completeness %"] / 100).round().astype(int)
+    ac["Reachable Members"] = (ac["Complete Members"] * ac["Attribute"].map(opt_in)
+                               ).round().astype(int)
+    return ac
 
 
 # ---------- 2. Commerce Performance ----------
@@ -468,7 +654,140 @@ def discount_usage_rate() -> float:
     return 31.5
 
 
-# ---------- 3. Group by Customer ----------
+# Item codes behind the typed item filter. Picking from a list only works if you
+# already know the item name; merchandising works in codes, so the box takes an
+# HFB, a PA, an article code or a name. Every code here is a synthetic
+# placeholder shaped like the taxonomy (HFB two digits, PA four, article
+# prefixed ART-), not a real article number.
+ITEM_CODES = pd.DataFrame({
+    "Item": ["BILLY Bookcase", "MALM Bed Frame", "KALLAX Shelf", "POÄNG Chair",
+             "LACK Table", "HEMNES Dresser", "FRAKTA Bag", "RIBBA Frame"],
+    "Series": ["BILLY", "MALM", "KALLAX", "POÄNG", "LACK", "HEMNES", "FRAKTA", "RIBBA"],
+    "HFB": ["11", "05", "11", "03", "07", "05", "10", "07"],
+    "PA": ["1101", "0502", "1103", "0301", "0704", "0505", "1006", "0708"],
+    "Article": [f"ART-{n:04d}" for n in range(101, 109)],
+})
+
+ITEM_CODE_HINT = "HFB (11), PA (1101), article (ART-0101) or name (BILLY)"
+
+
+def item_search(query: str) -> list[str]:
+    """Item names matching a typed code or name. A blank query returns everything,
+    and comma-separated terms are unioned, so "11, 0301" reads as two codes.
+
+    ponytail: plain case-insensitive substring matching over the code columns, no
+    parser and no fuzzy library. A code that is a prefix of another code matches
+    both, which is what a merchandiser typing "11" usually wants anyway.
+    """
+    terms = [t.strip().lower() for t in (query or "").split(",") if t.strip()]
+    if not terms:
+        return list(ITEM_CODES["Item"])
+    hay = ITEM_CODES[["Item", "Series", "HFB", "PA", "Article"]].agg(" ".join, axis=1).str.lower()
+    hit = pd.Series(False, index=ITEM_CODES.index)
+    for t in terms:
+        hit |= hay.str.contains(t, regex=False)
+    return list(ITEM_CODES.loc[hit, "Item"])
+
+
+def fbt_resolve(query: str) -> str | None:
+    """Resolve a typed code or name to the one item the FBT charts focus on.
+
+    Returns None when the box is empty or nothing matches, which is the signal to
+    show the unfocused view.
+    """
+    if not (query or "").strip():
+        return None
+    for item in item_search(query):
+        series = ITEM_CODES.loc[ITEM_CODES["Item"] == item, "Series"].iloc[0]
+        if series in FBT_ITEMS:
+            return series
+    return None
+
+
+@st.cache_data
+def fbt_focus(item: str) -> pd.DataFrame:
+    """One row of the co-occurrence matrix: how often `item` shares a basket with
+    each other item. A single row of a heatmap is a bar chart, so the focused
+    view hands the caller a frame shaped for one."""
+    row = fbt_matrix().loc[item].drop(item)
+    return (pd.DataFrame({"Item": row.index, "Co-occurrence": row.to_numpy()})
+            .sort_values("Co-occurrence").reset_index(drop=True))
+
+
+@st.cache_data
+def fbt_combinations(n: int, focus: str = "") -> pd.DataFrame:
+    """N-item combinations, optionally narrowed to the sets containing `focus`."""
+    combos = fbt_ntuples(n)
+    if focus:
+        combos = combos[combos["Pair"].str.contains(focus, regex=False)]
+    return combos.reset_index(drop=True)
+
+
+# Measures the item trend can be drawn in. Units and transactions are counts;
+# revenue is rupiah, so it needs a base three orders of magnitude larger for the
+# axis to read sensibly.
+ITEM_MEASURES = {"Units Sold": 4_200, "Revenue": 4.2e9, "Transactions": 6_800}
+
+
+# Transaction path through the shop, for the Sankey. Three stages, each one a
+# complete and mutually exclusive partition of the same transactions, so a
+# transaction is counted exactly once end to end:
+#   channel it was bought through -> what was in the basket -> how it ended.
+# Basket contents and return outcome are independent of each other, which the
+# stage-2/stage-3 split relies on; "Mixed" means the basket held both food and
+# home furnishing lines.
+TXN_SANKEY_STAGES = (
+    ["Offline", "Online"],
+    ["Home Furnishing", "Food", "Mixed"],
+    ["Kept", "Partly returned", "Fully returned"],
+)
+
+# Round placeholder shares, in the spirit of BENCH. Each list sums to 1.
+_TXN_CHANNEL_SHARE = [0.75, 0.25]
+_TXN_CATEGORY_MIX = {"Offline": [0.45, 0.30, 0.25], "Online": [0.60, 0.10, 0.30]}
+_TXN_OUTCOME_MIX = {
+    "Home Furnishing": [0.92, 0.05, 0.03],
+    "Food": [0.98, 0.015, 0.005],
+    "Mixed": [0.94, 0.04, 0.02],
+}
+
+
+def _split(total: int, shares: list[float]) -> list[int]:
+    """Integer split that always sums back to `total` — the last bucket takes the
+    rounding remainder, so no Sankey node ever emits more than it received."""
+    parts = [int(round(total * s)) for s in shares[:-1]]
+    return parts + [total - sum(parts)]
+
+
+@st.cache_data
+def transaction_sankey() -> dict:
+    """Channel of a member's first, second and third transaction.
+
+    One category the whole way through: each stage asks the same question of a
+    later purchase, so a path reads as "online, then online, then offline".
+    Members who never make a third transaction stop at the stage they reached, so
+    no stage can carry more than the one before it.
+    """
+    rng = np.random.default_rng(RNG_SEED + 77)
+    channels = ["Online", "Offline"]
+    labels = [f"Txn {n}: {c}" for n in (1, 2, 3) for c in channels]
+    counts = [12_000, 18_000]                     # members by first-transaction channel
+    first, src, tgt, val = list(counts), [], [], []
+    for stage in (0, 1):
+        nxt = [0, 0]
+        for i in range(2):
+            # most members repeat the channel they used before; the rest switch
+            retained = int(counts[i] * rng.uniform(0.55, 0.68))
+            same = int(retained * rng.uniform(0.68, 0.80))
+            for j, flow in ((i, same), (1 - i, retained - same)):
+                src.append(stage * 2 + i)
+                tgt.append((stage + 1) * 2 + j)
+                val.append(flow)
+                nxt[j] += flow
+        counts = nxt
+    return dict(labels=labels, source=src, target=tgt, value=val,
+                columns=[0, 0, 1, 1, 2, 2], first=first, total=sum(first))
+
 
 @st.cache_data
 def customer_group_profile() -> dict:
@@ -709,6 +1028,115 @@ def delivery_perf() -> pd.DataFrame:
                           "Value": [92.4, 3.2, 1.1]})
 
 
+# Transaction metrics available per polygon, in the order the map offers them.
+AREA_TXN_METRICS = ["Transactions", "Net Sales", "Avg Basket Size", "Avg Ticket Size"]
+
+# Member attributes that can be cut by area. Same categories as the profile
+# charts on the IFAM page, so the two never disagree on what a band is called.
+AREA_DEMOGRAPHICS = {
+    "Age Group": REAL_AGE_GROUPS,
+    "Gender": ["Female", "Male", "Other"],
+    "Building Type": ["Home", "Apartment"],
+    "Living Situation": ["Alone", "With Partner", "With Children", "With Other Relative"],
+}
+
+
+@st.cache_data
+def area_txn_kpis(level: str = "District") -> dict:
+    """Headline transaction figures for the areas the map is actually showing.
+
+    Read off the same suppressed polygon table as the choropleths, so the tiles
+    and the map can never quote different totals.
+    """
+    _, poly = admin_polygons(level)
+    txn = int(poly["Transactions"].sum())
+    sales = float(poly["Net Sales"].sum())
+    return dict(areas=len(poly), members=int(poly["Members"].sum()), transactions=txn,
+                net_sales=sales, avg_basket=float(poly["Avg Basket Size"].mean()),
+                avg_ticket=sales / txn if txn else 0.0)
+
+
+@st.cache_data
+def area_metrics_table(level: str = "District") -> pd.DataFrame:
+    """Every polygon on the map as a row, so each map has a readable twin.
+
+    Only areas that cleared the k-anonymity floor appear, because the frame comes
+    from admin_polygons after suppression.
+    """
+    _, poly = admin_polygons(level)
+    cols = ["name", "Members", "Transactions", "Net Sales", "Avg Basket Size", "Avg Ticket Size"]
+    return (poly[cols].rename(columns={"name": "Area"})
+            .sort_values("Transactions", ascending=False).reset_index(drop=True))
+
+
+@st.cache_data
+def area_demographics(level: str = "District", attribute: str = "Age Group") -> pd.DataFrame:
+    """Member mix per area: one row per area and category.
+
+    Two suppression rules apply, not one. The area itself already had to clear
+    MIN_CELL_MEMBERS to reach the map, and each area/attribute cell has to clear
+    it again here, because an age band inside one village can resolve to a
+    household even when the village as a whole does not. Suppressed cells are
+    zeroed and flagged rather than dropped, so the caller can say how many went.
+    """
+    _, poly = admin_polygons(level)
+    cats = AREA_DEMOGRAPHICS[attribute]
+    rng = np.random.default_rng(RNG_SEED + zlib.crc32((level + attribute).encode()) % 10_000)
+    shares = rng.dirichlet(np.linspace(2.6, 1.0, len(cats)) * 4, len(poly))
+    # Round on the cumulative shares, then difference. Rounding each band on its
+    # own lets a row sum to one or two more members than the area actually has.
+    cum = np.round(np.cumsum(shares, axis=1) * poly["Members"].to_numpy()[:, None])
+    counts = np.diff(cum, axis=1, prepend=0).astype(int)
+    df = pd.DataFrame({
+        "Area": np.repeat(poly["name"].to_numpy(), len(cats)),
+        attribute: cats * len(poly),
+        "Members": counts.reshape(-1),
+    })
+    df["Suppressed"] = df["Members"] < MIN_CELL_MEMBERS
+    df.loc[df["Suppressed"], "Members"] = 0
+    return df
+
+
+@st.cache_data
+def area_demographic_mix(level: str = "District", attribute: str = "Age Group",
+                         top: int = 10) -> pd.DataFrame:
+    """The demographic mix as a share of each area's members, largest areas first.
+
+    ponytail: capped at `top` areas. A 100% stacked bar with 14 rows and 7 bands
+    is a table pretending to be a chart; the table underneath carries the rest.
+    """
+    d = area_demographics(level, attribute)
+    total = d.groupby("Area")["Members"].sum()
+    keep = total.sort_values(ascending=False).head(top).index
+    out = d[d["Area"].isin(keep)].copy()
+    out["Share %"] = (out["Members"] / out["Area"].map(total) * 100).round(1)
+    order = {a: i for i, a in enumerate(keep)}
+    return out.sort_values("Area", key=lambda s: s.map(order)).reset_index(drop=True)
+
+
+@st.cache_data
+def area_demographic_share(level: str = "District", attribute: str = "Age Group",
+                           category: str = "") -> pd.DataFrame:
+    """Polygon table carrying one category's share of members, for the choropleth."""
+    _, poly = admin_polygons(level)
+    cats = AREA_DEMOGRAPHICS[attribute]
+    category = category or cats[0]
+    d = area_demographics(level, attribute)
+    total = d.groupby("Area")["Members"].sum()
+    pick = d[d[attribute] == category].set_index("Area")["Members"]
+    out = poly[["id", "name", "Members", "Transactions"]].copy()
+    share = out["name"].map(pick) / out["name"].map(total).replace(0, np.nan) * 100
+    out["Share %"] = share.round(1).fillna(0.0)
+    return out
+
+
+@st.cache_data
+def area_demographic_suppression(level: str = "District",
+                                 attribute: str = "Age Group") -> dict:
+    d = area_demographics(level, attribute)
+    return dict(cells=len(d), suppressed=int(d["Suppressed"].sum()), floor=MIN_CELL_MEMBERS)
+
+
 # ---------- 5. Coupon ----------
 
 @st.cache_data
@@ -721,7 +1149,8 @@ def coupon_funnel() -> pd.DataFrame:
         "stage": ["Issued", "Redeemed"],
         "value": [issued, redeemed],
     }), dict(issued=issued, redeemed=redeemed, expired=expired, cancelled=cancelled,
-              redemption_rate=redeemed / issued * 100)
+              redemption_rate=redeemed / issued * 100,
+              unredemption_rate=(expired + cancelled) / issued * 100)
 
 
 # Per the spec's Coupon type dimension. Eagle Eye also issues GWP / Top Spender /
@@ -739,6 +1168,46 @@ def coupon_uplift() -> pd.DataFrame:
 @st.cache_data
 def coupon_type_breakdown() -> pd.DataFrame:
     return pd.DataFrame({"Coupon Type": COUPON_TYPES, "Issued": [29_400, 18_600]})
+
+
+# Share of created coupons that reach the verify step, per type. A Continuity
+# coupon verifies against the member record, a Discount Basket coupon has to
+# verify the basket at the till, so the two behave differently.
+COUPON_VERIFY_RATE = {"Continuity": 0.85, "Discount Basket": 0.60}
+
+
+@st.cache_data
+def coupon_lifecycle() -> pd.DataFrame:
+    """Create → Verify → Redeem per coupon type, long form.
+
+    Created reads off coupon_type_breakdown() and Redeemed is split out of the
+    headline redeemed total in proportion to verified volume, so this table can
+    never disagree with the scorecards above it.
+    """
+    created = dict(zip(coupon_type_breakdown()["Coupon Type"],
+                       coupon_type_breakdown()["Issued"]))
+    verified = {t: int(created[t] * COUPON_VERIFY_RATE[t]) for t in COUPON_TYPES}
+    total_verified = sum(verified.values())
+    total_redeemed = coupon_funnel()[1]["redeemed"]
+
+    rows, spent = [], 0
+    for i, t in enumerate(COUPON_TYPES):
+        if i == len(COUPON_TYPES) - 1:
+            redeemed = total_redeemed - spent   # last type absorbs the rounding
+        else:
+            redeemed = int(total_redeemed * verified[t] / total_verified)
+        spent += redeemed
+        for stage, value in (("Created", created[t]), ("Verified", verified[t]),
+                             ("Redeemed", redeemed)):
+            rows.append({"Coupon Type": t, "Stage": stage, "Coupons": value})
+    return pd.DataFrame(rows)
+
+
+def coupon_lifecycle_funnel(coupon_type: str) -> pd.DataFrame:
+    """One coupon type's lifecycle, in the shape viz.funnel expects."""
+    d = coupon_lifecycle()
+    d = d[d["Coupon Type"] == coupon_type]
+    return pd.DataFrame({"stage": d["Stage"].tolist(), "value": d["Coupons"].tolist()})
 
 
 # ---------- 6. User Involvement in Activity ----------
@@ -773,18 +1242,34 @@ def activity_kpis() -> dict:
 
 # ---------- 7. Campaign Interaction & Comms ----------
 
+# App push and web push are separate delivery channels: one needs an installed
+# app, the other a browser subscription. They have their own reachable bases,
+# their own send volumes and their own drop-off, so nothing on this page merges
+# them. Sent volume and stage rates per channel:
+PUSH_CHANNELS = ["App Push", "Web Push"]
+PUSH_PROFILE = {
+    "App Push": dict(reach=BENCH["reach_push"], sent=60_000, conversions=1_280,
+                     delivered=0.92, opened=0.31, clicked=0.24),
+    "Web Push": dict(reach=0.10, sent=24_000, conversions=640,
+                     delivered=0.85, opened=0.20, clicked=0.15),
+}
+
+COMMS_CHANNELS = ["Email", "WhatsApp"] + PUSH_CHANNELS
+
+
 @st.cache_data
 def channel_reach() -> pd.DataFrame:
-    return pd.DataFrame({
-        "Channel": ["Email", "WhatsApp", "App/Web Push"],
-        "Reach %": [BENCH["reach_email"] * 100, BENCH["reach_wa"] * 100, BENCH["reach_push"] * 100],
-    })
+    reach = [BENCH["reach_email"], BENCH["reach_wa"]] + \
+            [PUSH_PROFILE[c]["reach"] for c in PUSH_CHANNELS]
+    return pd.DataFrame({"Channel": COMMS_CHANNELS,
+                          "Reach %": [r * 100 for r in reach]})
 
 
 @st.cache_data
 def channel_conversions() -> pd.DataFrame:
     # docx: "Channel Mix — Share of interactions / conversions per channel."
-    return pd.DataFrame({"Channel": ["Email", "WhatsApp", "App/Web Push"], "Conversions": [2_611, 3_840, 1_920]})
+    conv = [2_611, 3_840] + [PUSH_PROFILE[c]["conversions"] for c in PUSH_CHANNELS]
+    return pd.DataFrame({"Channel": COMMS_CHANNELS, "Conversions": conv})
 
 
 @st.cache_data
@@ -823,11 +1308,12 @@ def whatsapp_funnel() -> pd.DataFrame:
 
 
 @st.cache_data
-def push_funnel() -> pd.DataFrame:
-    sent = 60_000
-    delivered = int(sent * 0.92)
-    opened = int(delivered * 0.31)
-    clicked = int(opened * 0.24)
+def push_funnel(channel: str = "App Push") -> pd.DataFrame:
+    p = PUSH_PROFILE[channel]
+    sent = p["sent"]
+    delivered = int(sent * p["delivered"])
+    opened = int(delivered * p["opened"])
+    clicked = int(opened * p["clicked"])
     return pd.DataFrame({
         "stage": ["Sent", "Delivered", "Opened", "Clicked"],
         "value": [sent, delivered, opened, clicked],
@@ -836,19 +1322,30 @@ def push_funnel() -> pd.DataFrame:
 
 @st.cache_data
 def architect_journey() -> pd.DataFrame:
-    # docx (new_sections_draft.md): "Architech Triggered Journeys
-    # (Entered→Drop→Completion, AOV)" — modeled as Entered vs Completed,
-    # with Drop = the entered members who did not complete.
-    entered = 8_400
+    """The triggered journey as a full comms funnel.
+
+    A journey step fires a message, so it drops off the same way the blast
+    channels do: an event triggers it, a message goes out, it is delivered,
+    the member enters the journey, and some finish it.
+    """
+    triggered = 24_000
+    sent = int(triggered * 0.95)
+    delivered = int(sent * 0.90)
+    entered = int(delivered * 0.40)
     completed = int(entered * 0.58)
-    return pd.DataFrame({"stage": ["Entered", "Completed"], "value": [entered, completed]})
+    return pd.DataFrame({
+        "stage": ["Triggered", "Sent", "Delivered", "Entered", "Completed"],
+        "value": [triggered, sent, delivered, entered, completed],
+    })
 
 
 @st.cache_data
 def architect_kpis() -> dict:
-    journey = architect_journey()
-    entered, completed = journey["value"]
-    return dict(entered=entered, completed=completed,
+    stg = dict(zip(architect_journey()["stage"], architect_journey()["value"]))
+    entered, completed = stg["Entered"], stg["Completed"]
+    return dict(triggered=stg["Triggered"], sent=stg["Sent"], delivered=stg["Delivered"],
+                entered=entered, completed=completed,
+                delivery_rate=stg["Delivered"] / stg["Sent"] * 100,
                 drop_rate=(entered - completed) / entered * 100, aov=1_380_000)
 
 
@@ -891,6 +1388,52 @@ def ecommerce_funnel() -> pd.DataFrame:
         "stage": ["View Item", "Add to Cart", "Begin Checkout", "Add Payment/Shipping", "Purchase"],
         "value": [120_000, 46_000, 28_000, 21_000, 15_500],
     })
+
+
+@st.cache_data
+def engagement_funnel() -> pd.DataFrame:
+    """The pre-checkout half of the ecommerce funnel.
+
+    Engagement owns browsing up to the point of intent; Begin Checkout onward
+    belongs to Conversion. Sliced off ecommerce_funnel() rather than generated,
+    so the two halves always meet at the same number.
+    """
+    e = ecommerce_funnel()
+    return e[e["stage"].isin(["View Item", "Add to Cart"])].reset_index(drop=True)
+
+
+@st.cache_data
+def checkout_funnel() -> pd.DataFrame:
+    """Checkout detail, Begin Checkout downward.
+
+    The ecommerce funnel collapses shipping and payment into one step; this one
+    splits them. Both endpoints are read off ecommerce_funnel(), so the two
+    charts can never disagree about where checkout starts or ends.
+    """
+    e = dict(zip(ecommerce_funnel()["stage"], ecommerce_funnel()["value"]))
+    begin, both, purchase = e["Begin Checkout"], e["Add Payment/Shipping"], e["Purchase"]
+    # ponytail: one split point between the two collapsed steps, rather than a
+    # separate generator with its own numbers to keep in sync.
+    shipping = begin - int((begin - both) * 0.55)
+    return pd.DataFrame({
+        "stage": ["Begin Checkout", "Add Shipping Info", "Add Payment Info", "Purchase"],
+        "value": [begin, shipping, both, purchase],
+    })
+
+
+@st.cache_data
+def conversion_kpis() -> dict:
+    """Everything here is derived from the two funnels and the session count, so
+    the scorecards and the funnel below them always tell the same story."""
+    c = dict(zip(checkout_funnel()["stage"], checkout_funnel()["value"]))
+    e = dict(zip(ecommerce_funnel()["stage"], ecommerce_funnel()["value"]))
+    purchases = c["Purchase"]
+    return dict(
+        purchases=purchases,
+        conversion_rate=purchases / ga4_acquisition()["sessions"] * 100,
+        checkout_completion=purchases / c["Begin Checkout"] * 100,
+        cart_abandonment=(1 - purchases / e["Add to Cart"]) * 100,
+    )
 
 
 @st.cache_data
@@ -948,11 +1491,66 @@ def demo():
         assert out <= inflow.get(node, 0), \
             f"Sankey node {sk['labels'][node]} emits {out} but only received {inflow.get(node, 0)}"
 
-    for name, f in (("coupon", coupon_funnel()[0]), ("activity", activity_funnel()),
-                    ("email", email_funnel()), ("whatsapp", whatsapp_funnel()),
-                    ("push", push_funnel()), ("ecommerce", ecommerce_funnel())):
+    # Successive transactions drop off: stage 2 cannot carry more than stage 1,
+    # and no node emits more than it received.
+    ts = transaction_sankey()
+    t_in, t_out = {}, {}
+    for a, b, v in zip(ts["source"], ts["target"], ts["value"]):
+        assert v >= 0, "a transaction Sankey flow went negative"
+        t_out[a] = t_out.get(a, 0) + v
+        t_in[b] = t_in.get(b, 0) + v
+    for node, out in t_out.items():
+        received = t_in.get(node, ts["first"][node] if ts["columns"][node] == 0 else 0)
+        assert out <= received,             f"transaction Sankey node {ts['labels'][node]} emits more than it received"
+    stages = [sum(v for i, v in t_out.items() if ts["columns"][i] == c) for c in (0, 1)]
+    assert stages[0] <= ts["total"], "more members made a second transaction than a first"
+    assert stages[1] <= stages[0], "more members made a third transaction than a second"
+    assert len(ts["labels"]) == 6 and ts["columns"] == [0, 0, 1, 1, 2, 2],         "the transaction Sankey is no longer three stages of the same channel question"
+
+    e = ecommerce_funnel()
+    eng, chk = engagement_funnel(), checkout_funnel()
+    assert list(eng["stage"]) == ["View Item", "Add to Cart"],         "the engagement funnel must stop before checkout"
+    assert chk["value"].iloc[0] == e.set_index("stage").loc["Begin Checkout", "value"],         "the checkout funnel no longer starts where the ecommerce funnel says checkout starts"
+    assert eng["value"].iloc[-1] >= chk["value"].iloc[0],         "more sessions began checkout than added to cart"
+
+    funnels = [("coupon", coupon_funnel()[0]), ("activity", activity_funnel()),
+               ("email", email_funnel()), ("whatsapp", whatsapp_funnel()),
+               ("architect", architect_journey()), ("ecommerce", ecommerce_funnel()),
+               ("checkout", checkout_funnel())]
+    funnels += [(f"push/{c}", push_funnel(c)) for c in PUSH_CHANNELS]
+    funnels += [(f"coupon/{t}", coupon_lifecycle_funnel(t)) for t in COUPON_TYPES]
+    for name, f in funnels:
         vals = list(f["value"])
         assert vals == sorted(vals, reverse=True), f"{name} funnel is not monotonically decreasing: {vals}"
+        assert min(vals) > 0, f"{name} funnel has an empty stage: {vals}"
+
+    cinfo = coupon_funnel()[1]
+    assert abs(cinfo["redemption_rate"] + cinfo["unredemption_rate"] - 100) < 1e-9, \
+        "redeemed and unredeemed coupons no longer account for every coupon issued"
+    life = coupon_lifecycle()
+    assert life[life["Stage"] == "Redeemed"]["Coupons"].sum() == cinfo["redeemed"], \
+        "the per-type lifecycle disagrees with the headline redeemed count"
+    assert (life[life["Stage"] == "Created"]["Coupons"].sum()
+            == coupon_type_breakdown()["Issued"].sum() == cinfo["issued"]), \
+        "created coupons no longer reconcile with coupons issued"
+
+    # App and Web push must stay separate everywhere on the campaign page, or a
+    # reader gets one number in the channel picker and another in the charts.
+    for frame in (channel_reach(), channel_conversions(), campaign_channel_revenue()):
+        channels = set(frame["Channel"])
+        assert {"App Push", "Web Push"} <= channels, f"push channels merged again: {channels}"
+        assert not any("/" in c for c in channels), f"a merged channel label survived: {channels}"
+    assert set(SPLIT_DIMENSIONS["Comms Channel"]) == set(COMMS_CHANNELS), \
+        "the comms split dimension and the channel charts list different channels"
+
+    ck = conversion_kpis()
+    assert 0 < ck["conversion_rate"] < ck["checkout_completion"] < 100, \
+        "session conversion should sit below checkout completion"
+    assert 0 < ck["cart_abandonment"] < 100, "cart abandonment left the 0-100 range"
+    ecf = dict(zip(ecommerce_funnel()["stage"], ecommerce_funnel()["value"]))
+    chk = dict(zip(checkout_funnel()["stage"], checkout_funnel()["value"]))
+    assert chk["Begin Checkout"] == ecf["Begin Checkout"] and chk["Purchase"] == ecf["Purchase"], \
+        "the checkout funnel drifted away from the ecommerce funnel it continues"
 
     for level in BOUNDARY_LEVELS:
         geojson, df = admin_polygons(level)
@@ -1006,11 +1604,103 @@ def demo():
         assert (vals.sum(axis=1) > 0).all(), f"{dim}: a period totals zero, composition divides by it"
         assert len(ts) >= 2, f"{dim}: needs at least two periods to draw a trend"
 
+    # market-area grouping: a name that drifts from the geojson silently drops a
+    # kabupaten out of the Region filter, or filters on an area the map cannot draw
+    _, adm2 = admin_polygons("District")
+    assert set(PMA_AREAS) | set(NON_PMA_AREAS) == set(adm2["id"]), \
+        "PMA / non-PMA lists no longer cover exactly the kabupaten/kota on the map"
+    assert not set(PMA_AREAS) & set(NON_PMA_AREAS), "an area is in both market-area groups"
+    assert region_options("PMA") == PMA_AREAS and len(region_options()) == len(adm2), \
+        "region_options no longer returns the group it was asked for"
+
+    ik, tk = ifam_sales_tree_kpis(), sales_tree_kpis()
+    for key in ("sales_actual", "visitors", "transactions", "items_sold"):
+        assert 0 < ik[key] < tk[key], f"IFAM {key} is not a slice of the total"
+    assert ik["avg_basket"] > tk["avg_basket"], \
+        "IFAM basket should stay above the all-member basket"
+
+    tm = sales_tree_treemap()
+    showroom = set(tm.loc[tm["Area"] == "Showroom", "Room"])
+    assert showroom == set(SHOWROOM_ROOMS), "the Showroom branch lost a room"
+    hf_areas = set(tm.loc[tm["Category"] == "Store Sales (HF)", "Area"])
+    assert hf_areas == {"Market Hall", "Showroom"}, \
+        "Home Furnishing must split into exactly Market Hall and Showroom"
+    covered = {region_area(c) for c in REGION_CHOICES}
+    assert covered == set(PMA_DISTRICTS) | set(NON_PMA_DISTRICTS), \
+        "region choices no longer cover every kota/kabupaten"
+
+    rb = recency_bands()
+    hh = ifam_member_health()
+    assert rb["Members"].iloc[:4].sum() == hh["active"], \
+        "the sub-180-day recency bands must add up to the active base"
+    assert rb["Members"].sum() == hh["active"] + hh["sleeper_band"] + hh["dormant"], \
+        "recency bands and lifecycle buckets disagree on the purchasing base"
+    assert len(rb) == len(_RECENCY_EDGES) - 1, "a recency band has no upper edge to interpolate to"
+    assert 0 < recency_median_days() <= _RECENCY_EDGES[-1], "median recency fell outside the bands"
+
+    stack = attribute_stack()
+    per_attr = stack.groupby("Attribute")["Members"].sum().unique()
+    assert len(per_attr) == 1, "attributes disagree on the size of the member base"
+    assert per_attr[0] == customer_group_profile()["total_members"], \
+        "the completeness bands must partition the whole member base"
+    assert (stack["Members"] >= 0).all(), "a completeness band went negative"
+
+    ar = attribute_reachability()
+    assert (ar["Reachable Members"] <= ar["Complete Members"]).all(), \
+        "an attribute reaches more members than have it filled in"
+    assert (ar["Complete Members"] <= customer_group_profile()["total_members"]).all(), \
+        "an attribute is complete for more members than exist"
+
+    assert item_search("") == list(ITEM_CODES["Item"]), "a blank item filter must match everything"
+    assert item_search("0301") == ["POÄNG Chair"], "a PA code no longer resolves to its item"
+    assert set(item_search("BILLY, 0502")) == {"BILLY Bookcase", "MALM Bed Frame"}, \
+        "comma-separated item terms are no longer unioned"
+    assert item_search("nothing-matches-this") == [], "an unmatched item code must return nothing"
+    assert fbt_resolve("1101") == "BILLY", "an HFB/PA code no longer focuses an FBT item"
+    assert fbt_resolve("") is None and fbt_resolve("MALM") is None, \
+        "only items present in the basket matrix can be focused"
+
+    for n in (2, 3, 4):
+        wide, narrow = fbt_combinations(n), fbt_combinations(n, "BILLY")
+        assert narrow["Pair"].str.contains("BILLY").all(), \
+            f"{n}-item focused combinations include sets without the focus item"
+        assert len(narrow) < len(wide), f"{n}-item focus filter did not narrow anything"
+    focus = fbt_focus("BILLY")
+    assert "BILLY" not in set(focus["Item"]), "the focused item must not co-occur with itself"
+    assert len(focus) == len(FBT_ITEMS) - 1, "the focused matrix row lost partners"
+    assert (focus["Co-occurrence"] <= fbt_ntuples(2)["Co-occurrence"].max()).all(), \
+        "a focused pair count exceeds the largest pair count"
+
+    for lvl in BOUNDARY_LEVELS:
+        tbl = area_metrics_table(lvl)
+        assert (tbl["Members"] >= MIN_CELL_MEMBERS).all(), \
+            f"{lvl}: the area table shows an area below the k-anonymity floor"
+        k = area_txn_kpis(lvl)
+        assert k["areas"] == len(tbl) and k["transactions"] == int(tbl["Transactions"].sum()), \
+            f"{lvl}: the transaction tiles and the area table disagree"
+        for attr in AREA_DEMOGRAPHICS:
+            d = area_demographics(lvl, attr)
+            live = d.loc[~d["Suppressed"], "Members"]
+            assert live.empty or live.min() >= MIN_CELL_MEMBERS, \
+                f"{lvl}/{attr}: a demographic cell below the floor survived"
+            assert (d.loc[d["Suppressed"], "Members"] == 0).all(), \
+                f"{lvl}/{attr}: a suppressed cell still carries a count"
+            per_area = d.groupby("Area")["Members"].sum()
+            _, poly = admin_polygons(lvl)
+            assert (per_area <= poly.set_index("name")["Members"].reindex(per_area.index)).all(), \
+                f"{lvl}/{attr}: a demographic breakdown exceeds the area's member count"
+            share = area_demographic_share(lvl, attr, AREA_DEMOGRAPHICS[attr][0])
+            assert share["Share %"].between(0, 100).all(), \
+                f"{lvl}/{attr}: a demographic share fell outside 0-100%"
+            mix = area_demographic_mix(lvl, attr)
+            assert mix["Area"].nunique() <= 10, f"{lvl}/{attr}: the mix chart is over its area cap"
+
     for label in ("Sales (Actual)", "Unsubscribes"):
         budget, ly = kpi_deltas(label)
         assert "vs LY" in ly
         assert kpi_deltas(label) == (budget, ly), "kpi_deltas is not stable across calls"
-    assert kpi_deltas("Unsubscribes")[0] == "no budget set"
+    assert kpi_deltas("Unsubscribes")[0] is None, "a no-budget metric must omit the budget line"
+    assert kpi_deltas("Sales")[0] is not None, "a budgeted metric lost its budget line"
 
     print("sample_data: all invariants hold")
 

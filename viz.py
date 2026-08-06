@@ -35,6 +35,10 @@ FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif"
 
 px.defaults.color_discrete_sequence = CATEGORICAL
 
+# Series that must keep one colour wherever they appear, so a reader never has to
+# re-learn the legend between pages. IFAM is always the blue.
+SERIES_COLOUR = {"IFAM": CATEGORICAL[0], "NON IFAM": CATEGORICAL[1]}
+
 
 def style(fig: go.Figure, *, height: int = 320, show_legend: bool | None = None) -> go.Figure:
     """Apply the shared chrome (surface, ink, gridlines, thin recessive axes)."""
@@ -48,8 +52,11 @@ def style(fig: go.Figure, *, height: int = 320, show_legend: bool | None = None)
     )
     if show_legend is not None:
         fig.update_layout(showlegend=show_legend)
-    fig.update_xaxes(gridcolor=GRID, linecolor=BASELINE, tickfont=dict(color=INK_MUTED))
-    fig.update_yaxes(gridcolor=GRID, linecolor=BASELINE, tickfont=dict(color=INK_MUTED))
+    # automargin: the tight l/b margins above clip long tick labels on bar charts
+    fig.update_xaxes(gridcolor=GRID, linecolor=BASELINE, tickfont=dict(color=INK_MUTED),
+                     automargin=True)
+    fig.update_yaxes(gridcolor=GRID, linecolor=BASELINE, tickfont=dict(color=INK_MUTED),
+                     automargin=True)
     return fig
 
 
@@ -124,7 +131,7 @@ def area(df, *, normalize: bool = False, height: int = 300) -> go.Figure:
 
     fig = go.Figure()
     for i, c in enumerate(cols):
-        colour = CATEGORICAL[i % len(CATEGORICAL)]
+        colour = SERIES_COLOUR.get(c, CATEGORICAL[i % len(CATEGORICAL)])
         fig.add_trace(go.Scatter(
             x=d["period"], y=d[c], name=c, mode="lines", stackgroup="one",
             line=dict(width=0.6, color=colour), fillcolor=_rgba(colour, 0.78),
@@ -151,10 +158,10 @@ def combo(df, *, line_cols: list[str], height: int = 300) -> go.Figure:
     percentages and indices, which share the right axis.
     """
     fig = go.Figure()
-    for i, col in enumerate(["IFAM", "Non-IFAM"]):
+    for col in ("IFAM", "NON IFAM"):
         if col in df and df[col].abs().sum() > 0:
             fig.add_trace(go.Bar(x=df["period"], y=df[col], name=col,
-                                 marker_color=CATEGORICAL[i]))
+                                 marker_color=SERIES_COLOUR[col]))
     for j, col in enumerate(line_cols):
         if col in df:
             fig.add_trace(go.Scatter(x=df["period"], y=df[col], name=col, yaxis="y2",
@@ -169,19 +176,30 @@ def combo(df, *, line_cols: list[str], height: int = 300) -> go.Figure:
     return style(fig, height=height, show_legend=True)
 
 
-def sankey(labels: list[str], source: list[int], target: list[int], value: list[int]) -> go.Figure:
+def sankey(labels: list[str], source: list[int], target: list[int], value: list[int],
+           *, columns: list[int] | None = None) -> go.Figure:
     node_colors = [CATEGORICAL[i % len(CATEGORICAL)] for i in range(len(labels))]
     # ponytail: Plotly's auto column-assignment can bunch nodes when a link
     # skips a level (e.g. Sleeper -> Deleted bypassing Dormant), causing label
     # overlap. Pin x to reading order (one node per label = one column) so
     # there's nothing left to overlap; y is left to Plotly's auto-spacing.
     n = len(labels)
-    xs = [min(0.001 + i / (n - 1) * 0.998, 0.999) for i in range(n)]
+    if columns is None:
+        # One node per label, so pinned x and a shared y can't collide.
+        node_pos = dict(x=[min(0.001 + i / (n - 1) * 0.998, 0.999) for i in range(n)],
+                        y=[0.5] * n)
+        arrangement = "fixed"
+    else:
+        # Several nodes share a stage here, and their heights are proportional to
+        # value, so a pinned y would let a large node sit on top of a small one.
+        # Snap keeps them stacked and gap-separated within the column.
+        last = max(columns)
+        node_pos = dict(x=[min(0.001 + c / last * 0.998, 0.999) for c in columns])
+        arrangement = "snap"
     fig = go.Figure(go.Sankey(
-        arrangement="fixed",  # "snap" ignores our x hints and re-bunches nodes
+        arrangement=arrangement,
         node=dict(label=labels, color=node_colors, pad=22, thickness=16,
-                  line=dict(color=BASELINE, width=0.5), x=xs,
-                  y=[0.5] * n),
+                  line=dict(color=BASELINE, width=0.5), **node_pos),
         link=dict(source=source, target=target, value=value, color="rgba(42,120,214,0.25)"),
     ))
     fig = style(fig, height=400, show_legend=False)
