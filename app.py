@@ -44,12 +44,23 @@ def over_time(key, dimensions, *, base=6_000, label="Over time"):
         st.plotly_chart(viz.area(df, normalize=True, height=300), use_container_width=True)
 
 
+def _index(v):
+    """Colour an index by which side of 100 it lands on. 100 is flat, so grey."""
+    if v > 100:
+        return f":green[{v}]"
+    if v < 100:
+        return f":red[{v}]"
+    return f"{v}"
+
+
 def tile(col, label, value):
-    """A scorecard. The spec requires every one of them to carry a comparison to
-    budget and to last year, so there is one place that renders them."""
+    """A scorecard. Every one carries a comparison to budget and to last year, as
+    an index with 100 flat, so there is one place that renders them."""
     budget, ly = sd.kpi_deltas(label)
-    col.metric(label, value, budget)      # budget is None when the metric has none
-    col.caption(ly)
+    col.metric(label, value)
+    parts = [] if budget is None else [f"Budget {_index(budget)}"]
+    parts.append(f"LY {_index(ly)}")
+    col.caption(" · ".join(parts))
 
 
 def bar_chart(fig, *, height=260, category_axis="x"):
@@ -141,7 +152,7 @@ def page_sales_tree():
                               line=dict(color=viz.INK_MUTED, width=2, dash="dot")))
     st.plotly_chart(viz.style(fig, height=280, show_legend=True), use_container_width=True)
 
-    over_time("sales", ["Category (HF / IF)", "Channel", "Segment", "Store", "Region"],
+    over_time("sales", ["Category (HF / IF)", "Channel", "IFAM/NON IFAM", "Store", "Region"],
               base=8.4e9, label="Sales over time")
 
 # ============================================================ 1b. IFAM MEMBERS
@@ -208,7 +219,21 @@ def page_ifam():
     tile(s1, "Sleeper Members", viz.fmt_num(h["sleeper"]))
     tile(s2, "Dormant Members", viz.fmt_num(h["dormant"]))
     tile(s3, "Deleted Account Members", viz.fmt_num(h["deleted"]))
-    tile(s4, "Retention:Churn Ratio", f"{h['retention_churn_ratio']:.2f}")
+    tile(s4, "Churn Rate", f"{h['retention_churn_ratio']:.2f}")
+
+    st.caption("Churn Score: distribution across the member base")
+    seg = st.radio("Segment", sd.CHURN_SEGMENTS, horizontal=True, key="churn_segment")
+    cb = sd.churn_score_bands(seg)
+    fig = px.bar(cb, x="Score Band", y="Members",
+                  color_discrete_sequence=[viz.CATEGORICAL[0]],
+                  text=cb["Members"].map(viz.fmt_num))
+    fig.update_traces(textposition="outside")
+    fig.update_yaxes(range=[0, cb["Members"].max() * 1.18])
+    st.plotly_chart(bar_chart(fig, height=260), use_container_width=True)
+    st.caption("S = 100 × (1 − e^−x), where x is recency ÷ the member's usual gap "
+               "between orders. A member exactly on schedule scores about 63; one at "
+               "twice their usual gap scores about 86.")
+
     st.caption("Sleeper counts members inactive 6 months or more, Dormant 12 months or "
                "more. The two overlap, so do not add them. Charts below use "
                "non-overlapping bands.")
@@ -216,7 +241,8 @@ def page_ifam():
     st.caption("Customer Lifecycle: Visitor → Sign-up → First Purchase → Active → "
                "Sleeper (6 months) → Dormant (12 months) → Deleted.")
     sk = sd.lifecycle_sankey()
-    st.plotly_chart(viz.sankey(sk["labels"], sk["source"], sk["target"], sk["value"]),
+    st.plotly_chart(viz.sankey(sk["labels"], sk["source"], sk["target"], sk["value"],
+                                title="Customer Lifecycle"),
                       use_container_width=True)
 
     st.markdown("**RFM behaviour and value**")
@@ -238,7 +264,17 @@ def page_ifam():
         st.caption("Members who never bought and deleted accounts have no last "
                    "transaction, so they sit outside this chart.")
     with col2:
-        st.caption("Frequency: purchases per member")
+        st.caption("Monetary: members by lifetime spend")
+        sb = sd.spend_bands()
+        fig = px.bar(sb, x="Spend Band", y="Members",
+                      color_discrete_sequence=[viz.CATEGORICAL[0]],
+                      text=sb["Members"].map(viz.fmt_num))
+        fig.update_traces(textposition="outside")
+        fig.update_yaxes(range=[0, sb["Members"].max() * 1.18])
+        st.plotly_chart(bar_chart(fig), use_container_width=True)
+
+    st.caption("Frequency: purchases per member")
+    if True:  # kept as a block so the chart body stays indented with its siblings
         ft = sd.frequency_tiers()
         fig = px.bar(ft, x="Tier", y="Members",
                       color_discrete_sequence=[viz.CATEGORICAL[0]],
@@ -258,18 +294,10 @@ def page_ifam():
     st.caption(f"Personal data. Cross-tabs suppress any cell under "
                f"{sd.MIN_CELL_MEMBERS} members. Check your data protection policy before export.")
 
-    col1, col2 = st.columns(2)
-    with col1:
-        st.caption("Email / Phone Subscribe Status")
-        sub = sd.subscribe_status().melt(id_vars="Channel", var_name="Status", value_name="Members")
-        fig = px.bar(sub, x="Channel", y="Members", color="Status", barmode="stack",
-                      color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=300, show_legend=True), use_container_width=True)
-    with col2:
-        st.caption("Age Group (derived from birthdate)")
-        ad = sd.age_distribution()
-        fig = px.bar(ad, x="Age Group", y="Members", color_discrete_sequence=viz.CATEGORICAL)
-        st.plotly_chart(viz.style(fig, height=300), use_container_width=True)
+    st.caption("Age Group (derived from birthdate)")
+    ad = sd.age_distribution()
+    fig = px.bar(ad, x="Age Group", y="Members", color_discrete_sequence=viz.CATEGORICAL)
+    st.plotly_chart(bar_chart(fig, height=300), use_container_width=True)
 
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -393,7 +421,7 @@ def page_commerce():
             st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
 
     measure = st.selectbox("Measure", list(sd.ITEM_MEASURES), key="item_measure")
-    over_time("item", ["Item", "Category (HF / IF)", "Channel", "Segment"],
+    over_time("item", ["Item", "Category (HF / IF)", "Channel", "IFAM/NON IFAM"],
               base=sd.ITEM_MEASURES[measure], label=f"{measure} over time")
 
     st.divider()
@@ -436,9 +464,9 @@ def page_commerce():
                f"{viz.fmt_num(ts['total'])} transactions, each counted once at every stage. "
                "Mixed means the basket held both food and home furnishing lines.")
     st.plotly_chart(viz.sankey(ts["labels"], ts["source"], ts["target"], ts["value"],
-                                columns=ts["columns"]), use_container_width=True)
+                                title="Transaction Journey", columns=ts["columns"]), use_container_width=True)
 
-    over_time("txn", ["Category (HF / IF)", "Channel", "Segment", "Payment Method", "Store"],
+    over_time("txn", ["Category (HF / IF)", "Channel", "IFAM/NON IFAM", "Payment Method", "Store"],
               base=6_800, label="Transactions over time")
 
 # ============================================================ 3. MAPS -- SPATIAL
@@ -463,8 +491,18 @@ def page_maps():
     tile(m2, "Net Sales", viz.fmt_idr(ak["net_sales"]))
     tile(m3, "Average Basket Size", f"{ak['avg_basket']:.2f}")
     tile(m4, "Average Ticket Size", viz.fmt_idr(ak["avg_ticket"]))
-    st.caption(f"Totalled over the {ak['areas']} areas on the map, "
-               f"{viz.fmt_num(ak['members'])} members.")
+    m5, m6, m7, m8 = st.columns(4)
+    tile(m5, "Members", viz.fmt_num(ak["members"]))
+    tile(m6, "Active Members", viz.fmt_num(ak["active_members"]))
+    tile(m7, "New Members", viz.fmt_num(ak["new_members"]))
+    tile(m8, "Items Sold", viz.fmt_num(ak["items_sold"]))
+    m9, m10, m11, m12 = st.columns(4)
+    tile(m9, "Sales per Member", viz.fmt_idr(ak["sales_per_member"]))
+    tile(m10, "Transactions per Member", f"{ak['txn_per_member']:.2f}")
+    tile(m11, "Areas Covered", viz.fmt_num(ak["areas"]))
+    tile(m12, "Stores", viz.fmt_num(ak["stores"]))
+    st.caption(f"Every figure is totalled over the {ak['areas']} areas drawn on the maps "
+               "below, so the tiles and the maps can never quote different numbers.")
 
     if sup["suppressed"]:
         st.caption(f"{sup['suppressed']} areas hidden for holding fewer than "
@@ -626,7 +664,7 @@ def page_activity():
     st.subheader("User Involvement in Activity")
     ak = sd.activity_kpis()
     a1, a2, a3, a4 = st.columns(4)
-    tile(a1, "Participation Rate", f"{ak['participation_rate']:.1f}%")
+    tile(a1, "No. of Participants", viz.fmt_num(ak["participants"]))
     tile(a2, "Completion Rate", f"{ak['completion_rate']:.1f}%")
     tile(a3, "Repeat Participation", f"{ak['repeat_participation']:.1f}%")
     tile(a4, "Incremental Sales", viz.fmt_idr(ak["incremental_sales"]))
@@ -645,13 +683,19 @@ def page_activity():
         fig = px.bar(at, x="Activity", y="Participants", color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=320), use_container_width=True)
 
-    over_time("activity", ["Activity", "Store", "Segment"],
+    over_time("activity", ["Activity", "Store", "IFAM/NON IFAM"],
               base=11_400, label="Participants over time")
 
 # ============================================================ 6. CAMPAIGN & COMMS
 def page_campaign():
     st.subheader("Campaign-level (cross-channel)")
     st.caption(f"Attribution: {sd.ATTRIBUTION_MODEL}.")
+    cx = sd.campaign_totals()
+    x1, x2, x3, x4 = st.columns(4)
+    tile(x1, "Reachable Members", viz.fmt_num(cx["reach"]))
+    tile(x2, "Messages Sent", viz.fmt_num(cx["sent"]))
+    tile(x3, "Conversions", viz.fmt_num(cx["conversions"]))
+    tile(x4, "Attributed Revenue", viz.fmt_idr(cx["revenue"]))
     cr = sd.channel_reach()
     col1, col2 = st.columns(2)
     with col1:
@@ -734,7 +778,7 @@ def page_campaign():
         aj = sd.architect_journey()
         st.plotly_chart(viz.funnel(aj["stage"].tolist(), aj["value"].tolist()), use_container_width=True)
 
-    over_time("comms", ["Comms Channel", "Segment"],
+    over_time("comms", ["Comms Channel", "IFAM/NON IFAM"],
               base=350_000, label="Messages over time")
 
 # ============================================================ 7. WEB/APP BEHAVIOUR (GA4)
@@ -818,8 +862,31 @@ def page_web():
                       color_discrete_sequence=viz.CATEGORICAL)
         st.plotly_chart(viz.style(fig, height=260), use_container_width=True)
 
-    over_time("ga4", ["GA4 Channel", "Device", "Segment"],
+    over_time("ga4", ["GA4 Channel", "Device", "IFAM/NON IFAM"],
               base=142_000, label="Sessions over time")
+
+# ============================================================ 8. PULSE CX
+def page_pulsecx():
+    st.subheader("Pulse CX")
+    hc = sd.happy_customer_score()
+    c1, c2, c3, c4 = st.columns(4)
+    tile(c1, "Happy Customer Score", f"{hc['score']:.1f}")
+    tile(c2, "Score Index", f"{hc['index']:.0f}")
+    tile(c3, "Responses", viz.fmt_num(hc["responses"]))
+    tile(c4, "Stores Covered", viz.fmt_num(hc["stores"]))
+
+    st.caption("Voice of Customer: terms customers used, sized by mentions")
+    voc = sd.voice_of_customer()
+    st.plotly_chart(viz.wordcloud(voc), use_container_width=True)
+    st.caption("Green reads positive, red negative, grey neutral. A large word is "
+               "what customers talked about, not necessarily what pleased them.")
+
+    st.dataframe(voc.sort_values("Mentions", ascending=False),
+                 hide_index=True, use_container_width=True)
+
+    over_time("pulse", ["Store", "IFAM/NON IFAM"], base=3_100,
+              label="Responses over time")
+
 
 # ---------------------------------------------------------------- navigation
 st.navigation([
@@ -831,4 +898,5 @@ st.navigation([
     st.Page(page_activity, title="User Involvement"),
     st.Page(page_campaign, title="Campaign & Comms"),
     st.Page(page_web, title="Web/App Behaviour"),
+    st.Page(page_pulsecx, title="Pulse CX"),
 ]).run()

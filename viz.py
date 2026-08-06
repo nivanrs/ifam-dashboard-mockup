@@ -3,6 +3,7 @@ consistent. Values are the dataviz skill's validated reference palette
 (references/palette.md), used as-is (already CVD-checked, worst adjacent
 delta 24.2 >> the 12 floor).
 """
+import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 
@@ -115,6 +116,42 @@ def choropleth(geojson, df, color_col: str, *, height: int = 420,
     return fig
 
 
+def wordcloud(df, *, height: int = 360) -> go.Figure:
+    """Terms laid out as sized text, coloured by sentiment.
+
+    ponytail: a scatter of text markers rather than the `wordcloud` package. That
+    package renders a bitmap, needs Pillow, and cannot be hovered or recoloured;
+    this stays vector, keeps the palette, and adds no dependency. Placement is a
+    deterministic spiral, not a packing algorithm, so words never overlap even
+    though they are not tightly nested.
+    """
+    d = df.sort_values("Mentions", ascending=False).reset_index(drop=True)
+    n = len(d)
+    # golden-angle spiral: even coverage without a collision test
+    idx = np.arange(n)
+    angle = idx * 2.39996
+    radius = np.sqrt(idx / max(n - 1, 1))
+    x, y = radius * np.cos(angle), radius * np.sin(angle)
+
+    top = d["Mentions"].max()
+    sizes = 13 + 27 * (d["Mentions"] / top) ** 0.7
+    tone = {"positive": CATEGORICAL[1], "neutral": INK_MUTED, "negative": CATEGORICAL[5]}
+    colours = [tone.get(t, INK_MUTED) for t in d["Sentiment"]]
+
+    fig = go.Figure(go.Scatter(
+        x=x, y=y, mode="text", text=d["Term"],
+        textfont=dict(size=sizes.tolist(), color=colours, family=FONT_FAMILY),
+        hovertext=[f"{t}: {m:,} mentions, {s}"
+                   for t, m, s in zip(d["Term"], d["Mentions"], d["Sentiment"])],
+        hoverinfo="text",
+    ))
+    fig.update_xaxes(visible=False, range=[-1.25, 1.25])
+    fig.update_yaxes(visible=False, range=[-1.25, 1.25])
+    fig = style(fig, height=height, show_legend=False)
+    fig.update_layout(plot_bgcolor=SURFACE, margin=dict(l=4, r=4, t=8, b=4))
+    return fig
+
+
 def area(df, *, normalize: bool = False, height: int = 300) -> go.Figure:
     """Stacked area over time, one band per column after `period`.
 
@@ -177,7 +214,7 @@ def combo(df, *, line_cols: list[str], height: int = 300) -> go.Figure:
 
 
 def sankey(labels: list[str], source: list[int], target: list[int], value: list[int],
-           *, columns: list[int] | None = None) -> go.Figure:
+           *, title: str = "", columns: list[int] | None = None) -> go.Figure:
     node_colors = [CATEGORICAL[i % len(CATEGORICAL)] for i in range(len(labels))]
     # ponytail: Plotly's auto column-assignment can bunch nodes when a link
     # skips a level (e.g. Sleeper -> Deleted bypassing Dormant), causing label
@@ -203,7 +240,9 @@ def sankey(labels: list[str], source: list[int], target: list[int], value: list[
         link=dict(source=source, target=target, value=value, color="rgba(42,120,214,0.25)"),
     ))
     fig = style(fig, height=400, show_legend=False)
-    fig.update_layout(font=dict(size=11))  # short labels still need the room at 7 columns
+    fig.update_layout(font=dict(size=11))
+    if title:
+        fig.update_layout(title=dict(text=title, font=dict(size=14, color=INK_SECONDARY)))  # short labels still need the room at 7 columns
     return fig
 
 

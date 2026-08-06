@@ -123,9 +123,12 @@ def _rng():
 
 
 def kpi_deltas(label: str) -> tuple[str, str]:
-    """The comparison lines a scorecard carries: vs budget, vs last year.
+    """The comparison indices a scorecard carries: vs budget, vs last year.
 
-    Returns None for the budget line on metrics nobody plans for, so the caller
+    Indices with 100 as flat, not percentages, so a scorecard reads the same way
+    as the LY Index line on the combo charts. Eleven percent up is 111.
+
+    Returns None for the budget index on metrics nobody plans for, so the caller
     omits the line rather than printing an apology for its absence.
 
     ponytail: variance is derived from a CRC of the label rather than a 50-row
@@ -134,11 +137,10 @@ def kpi_deltas(label: str) -> tuple[str, str]:
     """
     seed = zlib.crc32(label.encode()) % 2**32
     rng = np.random.default_rng(seed)
-    vs_ly = rng.uniform(-8, 22)
-    ly = f"{vs_ly:+.1f}% vs LY"
+    ly = int(round(100 + rng.uniform(-8, 22)))
     if label in NO_BUDGET_METRICS:
         return None, ly          # caller renders no budget line at all
-    return f"{rng.uniform(-12, 14):+.1f}% vs budget", ly
+    return int(round(100 + rng.uniform(-12, 14))), ly
 
 
 @st.cache_data
@@ -165,7 +167,7 @@ def trend_series(start_date: date, end_date: date, granularity: str) -> pd.DataF
 SPLIT_DIMENSIONS = {
     "Category (HF / IF)": ["IKEA Food (IF)", "Store Sales (HF)"],
     "Channel": ["Offline", "Web", "App"],
-    "Segment": ["IFAM", "NON IFAM"],
+    "IFAM/NON IFAM": ["IFAM", "NON IFAM"],
     "Payment Method": ["Cash", "Card", "E-Wallet", "Credit"],
     "Store": REAL_STORES,
     "Region": REAL_AREA_GROUPING,
@@ -371,6 +373,67 @@ def attribute_completeness() -> pd.DataFrame:
         "Attribute": ["Phone", "Email", "Postal Address"],
         "Completeness %": [88, 74, 52],
     })
+
+
+@st.cache_data
+def spend_bands() -> pd.DataFrame:
+    """Members by lifetime spend band, the Monetary leg of RFM.
+
+    Band edges come from BENCH["spend_tiers"], the same tiers used elsewhere, so
+    a change there moves every view of value at once.
+    """
+    tiers = BENCH["spend_tiers"]
+    labels = ([f"< {fmt_rp(tiers[0])}"]
+              + [f"{fmt_rp(a)} - {fmt_rp(b)}" for a, b in zip(tiers, tiers[1:])]
+              + [f"{fmt_rp(tiers[-1])}+"])
+    return pd.DataFrame({"Spend Band": labels,
+                         "Members": [18_400, 11_900, 7_600, 4_100]})
+
+
+def fmt_rp(v: float) -> str:
+    """Short rupiah for an axis label: 25_000_000 -> 25jt."""
+    return f"{v / 1_000_000:.0f}jt"
+
+
+CHURN_SEGMENTS = ["ALL", "HF", "IF"]
+
+
+@st.cache_data
+def churn_scores(segment: str = "ALL") -> pd.DataFrame:
+    """Member-level churn score, computed from the spec formula rather than shaped.
+
+        n = transactions the member has made
+        g = (last_order - first_order) / (n - 1)   the member's usual gap, in days
+        x = recency / g                            how overdue they are
+        S = 100 * (1 - exp(-x))                    the score
+
+    Synthesising the inputs and running the real formula means the distribution
+    has the shape the formula produces: a mass of on-schedule members near zero
+    and a long tail pinned just under 100, which a hand-written band table would
+    have got wrong.
+    """
+    rng = np.random.default_rng(RNG_SEED + zlib.crc32(segment.encode()) % 1000)
+    size = {"ALL": 12_000, "HF": 7_500, "IF": 6_200}[segment]
+    n = rng.integers(2, 40, size)                       # transactions per member
+    span = rng.integers(30, 900, size)                  # first to last order, days
+    gap = np.maximum(span / np.maximum(n - 1, 1), 1.0)  # never divide by zero
+    # IKEA Food is bought more often, so its members look overdue sooner
+    overdue = {"ALL": 1.0, "HF": 0.9, "IF": 1.3}[segment]
+    recency = rng.exponential(gap * overdue, size)
+    x = recency / gap
+    return pd.DataFrame({"Churn Score": (100 * (1 - np.exp(-x))).round(1)})
+
+
+@st.cache_data
+def churn_score_bands(segment: str = "ALL") -> pd.DataFrame:
+    """The same scores bucketed, for a bar chart beside the distribution."""
+    scores = churn_scores(segment)["Churn Score"]
+    edges = [0, 20, 40, 60, 80, 100.01]
+    labels = ["0-20", "20-40", "40-60", "60-80", "80-100"]
+    binned = pd.cut(scores, bins=edges, labels=labels, right=False, include_lowest=True)
+    out = binned.value_counts().reindex(labels).reset_index()
+    out.columns = ["Score Band", "Members"]
+    return out
 
 
 @st.cache_data
@@ -1051,9 +1114,22 @@ def area_txn_kpis(level: str = "District") -> dict:
     _, poly = admin_polygons(level)
     txn = int(poly["Transactions"].sum())
     sales = float(poly["Net Sales"].sum())
-    return dict(areas=len(poly), members=int(poly["Members"].sum()), transactions=txn,
-                net_sales=sales, avg_basket=float(poly["Avg Basket Size"].mean()),
-                avg_ticket=sales / txn if txn else 0.0)
+    members = int(poly["Members"].sum())
+    health = ifam_member_health()
+    # Active and new are national figures scaled to the members actually on the
+    # map, so the tiles stay consistent with the member page.
+    share = members / health["total_members"] if health["total_members"] else 0.0
+    return dict(
+        areas=len(poly), members=members, transactions=txn, net_sales=sales,
+        avg_basket=float(poly["Avg Basket Size"].mean()),
+        avg_ticket=sales / txn if txn else 0.0,
+        items_sold=int(txn * float(poly["Avg Basket Size"].mean())),
+        active_members=int(health["active"] * share),
+        new_members=int(health["new_acquisition"] * share),
+        sales_per_member=sales / members if members else 0.0,
+        txn_per_member=txn / members if members else 0.0,
+        stores=len(REAL_STORES),
+    )
 
 
 @st.cache_data
@@ -1235,6 +1311,7 @@ def activity_kpis() -> dict:
     funnel = activity_funnel()
     reached, participants = funnel["value"][0], funnel["value"][1]
     return dict(participation_rate=participants / reached * 100,
+                participants=participants,
                 eligible_base=48_000, reached=reached,
                 completion_rate=71.9, repeat_participation=22.4,
                 incremental_sales=1_840_000_000)
@@ -1350,6 +1427,29 @@ def architect_kpis() -> dict:
 
 
 @st.cache_data
+def campaign_totals() -> dict:
+    """The cross-channel section summed from the per-channel frames.
+
+    Nothing here is generated: every figure is a sum of a chart already on the
+    page, so the scorecard row and the charts under it can never disagree.
+    """
+    reach = channel_reach()
+    conv = channel_conversions()
+    rev = campaign_channel_revenue()
+    members = customer_group_profile()["total_members"]
+    sent = sum(int(f["value"].iloc[0]) for f in
+               (email_funnel(), whatsapp_funnel(),
+                push_funnel("App Push"), push_funnel("Web Push")))
+    conversions = int(conv["Conversions"].sum())
+    # reach is a per-channel percentage of the base; the union is what matters,
+    # and the best single channel is its floor
+    return dict(reach=int(members * reach["Reach %"].max() / 100),
+                sent=sent, conversions=conversions,
+                revenue=float(rev["Attributed Revenue"].sum()),
+                conversion_rate=conversions / sent * 100 if sent else 0.0)
+
+
+@st.cache_data
 def campaign_channel_revenue() -> pd.DataFrame:
     return pd.DataFrame({
         "Channel": ["Email", "WhatsApp", "App Push", "Web Push"],
@@ -1362,7 +1462,37 @@ def campaign_channel_revenue() -> pd.DataFrame:
 ATTRIBUTION_MODEL = "Last-touch, 7-day lookback"
 
 
-# ---------- 8. User Behaviour Web/App (GA4) ----------
+# ---------- 8. Pulse CX ----------
+
+@st.cache_data
+def happy_customer_score() -> dict:
+    """Happy Customer Score and its index against the period before."""
+    return dict(score=78.4, index=104.0, responses=3_120, stores=len(REAL_STORES))
+
+
+@st.cache_data
+def voice_of_customer() -> pd.DataFrame:
+    """Terms customers used, with how often and how they leaned.
+
+    Sentiment rides along so the cloud can colour by tone: a big word is not
+    automatically good news.
+    """
+    rows = [
+        ("delivery", 420, "negative"), ("staff", 380, "positive"),
+        ("queue", 310, "negative"), ("price", 295, "positive"),
+        ("assembly", 240, "negative"), ("restaurant", 230, "positive"),
+        ("parking", 210, "negative"), ("showroom", 195, "positive"),
+        ("stock", 180, "negative"), ("cashier", 165, "neutral"),
+        ("quality", 160, "positive"), ("meatballs", 150, "positive"),
+        ("returns", 140, "negative"), ("clean", 130, "positive"),
+        ("app", 125, "neutral"), ("kids area", 115, "positive"),
+        ("waiting", 110, "negative"), ("design", 105, "positive"),
+        ("click and collect", 95, "neutral"), ("staff help", 90, "positive"),
+    ]
+    return pd.DataFrame(rows, columns=["Term", "Mentions", "Sentiment"])
+
+
+# ---------- 9. User Behaviour Web/App (GA4) ----------
 
 @st.cache_data
 def ga4_acquisition() -> dict:
@@ -1638,6 +1768,42 @@ def demo():
     assert len(rb) == len(_RECENCY_EDGES) - 1, "a recency band has no upper edge to interpolate to"
     assert 0 < recency_median_days() <= _RECENCY_EDGES[-1], "median recency fell outside the bands"
 
+    for seg in CHURN_SEGMENTS:
+        sc = churn_scores(seg)["Churn Score"]
+        assert sc.between(0, 100).all(), f"{seg}: a churn score fell outside 0-100"
+        bands = churn_score_bands(seg)
+        assert bands["Members"].sum() == len(sc), \
+            f"{seg}: the churn bands lost members the distribution has"
+        assert (bands["Members"] >= 0).all(), f"{seg}: a churn band went negative"
+
+    hc = happy_customer_score()
+    assert 0 <= hc["score"] <= 100, "the happy customer score is not a 0-100 score"
+    voc = voice_of_customer()
+    assert (voc["Mentions"] > 0).all(), "a voice-of-customer term has no mentions"
+    assert set(voc["Sentiment"]) <= {"positive", "neutral", "negative"}, \
+        "an unknown sentiment leaked into the word cloud"
+
+    sb, cb = spend_bands(), churn_score_bands()
+    assert len(sb) == len(BENCH["spend_tiers"]) + 1, \
+        "spend bands must have one more band than there are tier edges"
+    assert (sb["Members"] > 0).all() and (cb["Members"] > 0).all(), \
+        "a value or risk band is empty"
+    assert cb["Members"].sum() <= ifam_member_health()["total_members"], \
+        "more members carry a churn score than exist"
+
+    for lvl in BOUNDARY_LEVELS:
+        k = area_txn_kpis(lvl)
+        _, poly = admin_polygons(lvl)
+        assert k["members"] == int(poly["Members"].sum()), \
+            f"{lvl}: the member tile disagrees with the area table"
+        assert k["active_members"] <= k["members"], f"{lvl}: more active members than members"
+        assert k["new_members"] <= k["members"], f"{lvl}: more new members than members"
+        assert k["sales_per_member"] > 0 and k["txn_per_member"] > 0, \
+            f"{lvl}: an intensity metric collapsed to zero"
+
+    assert "IFAM/NON IFAM" in SPLIT_DIMENSIONS and "Segment" not in SPLIT_DIMENSIONS, \
+        "the IFAM split must say what it splits by"
+
     stack = attribute_stack()
     per_attr = stack.groupby("Attribute")["Members"].sum().unique()
     assert len(per_attr) == 1, "attributes disagree on the size of the member base"
@@ -1697,7 +1863,8 @@ def demo():
 
     for label in ("Sales (Actual)", "Unsubscribes"):
         budget, ly = kpi_deltas(label)
-        assert "vs LY" in ly
+        assert isinstance(ly, int) and 50 < ly < 200, \
+            "the LY comparison must be an index around 100, not a percentage"
         assert kpi_deltas(label) == (budget, ly), "kpi_deltas is not stable across calls"
     assert kpi_deltas("Unsubscribes")[0] is None, "a no-budget metric must omit the budget line"
     assert kpi_deltas("Sales")[0] is not None, "a budgeted metric lost its budget line"
