@@ -22,8 +22,26 @@ RNG_SEED = 42
 # Illustrative categorical values.
 REAL_STORES = ["Alam Sutera", "Bandung", "Jakarta Garden City", "Sentul",
                "Mall Taman Anggrek", "Ecom ID", "Surabaya", "Bali Service Point"]
-REAL_AREA_GROUPING = ["Jabodetabek", "Bandung", "Semarang", "Surabaya", "Bali", "Oustide Java & Bali"]
 REAL_CHANNELS = ["Offline", "Online", "Omnichannel"]
+
+# Store and Channel are the same cut seen two ways: Ecom ID is the online channel,
+# every physical store is the offline one. The UI exposes Store only; the channel a
+# selection implies is derived here so Channel-keyed frames still filter correctly.
+STORE_CHANNEL = {s: ("Online" if s == "Ecom ID" else "Offline") for s in REAL_STORES}
+
+
+def channels_for_stores(stores) -> list:
+    """Channels implied by a store selection. Empty selection means no cut at all.
+
+    Omnichannel is a basket that spans both, so it only survives when the selection
+    still contains an online and an offline store.
+    """
+    picked = {STORE_CHANNEL[s] for s in stores if s in STORE_CHANNEL}
+    if not picked:
+        return []
+    if picked == {"Online", "Offline"}:
+        return REAL_CHANNELS
+    return sorted(picked)
 REAL_PRODUCT_SEGMENTS = ["HF", "IF", "Both", "PRA", "PA"]
 
 # The full Category dimension from the spec (1a): Food / Home Furnishing (HF) / Both /
@@ -165,12 +183,12 @@ def trend_series(start_date: date, end_date: date, granularity: str) -> pd.DataF
 # feeds every one of them, so a new dimension is a list of category names here
 # rather than another bespoke chart.
 SPLIT_DIMENSIONS = {
-    "Category (HF / IF)": ["IKEA Food (IF)", "Store Sales (HF)"],
-    "Channel": ["Offline", "Web", "App"],
+    "Category": ["Food (IF)", "Home Furnishing (HF)"],
+    "Channel": ["Offline", "Online", "Omnichannel"],
     "IFAM/NON IFAM": ["IFAM", "NON IFAM"],
     "Payment Method": ["Cash", "Card", "E-Wallet", "Credit"],
     "Store": REAL_STORES,
-    "Region": REAL_AREA_GROUPING,
+    "Region": PMA_DISTRICTS + NON_PMA_DISTRICTS,
     "Lifecycle": ["Active", "Sleeper", "Dormant", "Never Active"],
     "Active Member Type": ["New Members", "Returning Members"],
     "Member Category": ["Food only", "HF only", "Both"],
@@ -183,8 +201,47 @@ SPLIT_DIMENSIONS = {
     "Item": ["BILLY Bookcase", "MALM Bed Frame", "KALLAX Shelf", "POÄNG Chair", "LACK Table"],
 }
 
+# Lightweight filter state for the mockup. The UI lives in app.py and calls
+# `set_mock_filters(...)`; data generators read it through `_apply_mock_filters`.
+_MOCK_FILTERS = {
+    "channel": [],       # derived from `store`, except for Comms/GA4 channel frames
+    "category": "All",
+    "segment": "All",
+    "store": [],         # empty list means all stores
+    "region": [],
+}
 
-@st.cache_data
+
+def set_mock_filters(channel=None, category="All", segment="All", store=None, region=None):
+    """Store is the control the UI shows; channel is derived from it.
+
+    `channel` stays an explicit argument because Comms Channel and GA4 Channel frames
+    are keyed on channel names that have nothing to do with stores.
+    """
+    _MOCK_FILTERS["store"] = list(store or [])
+    _MOCK_FILTERS["channel"] = (list(channel) if channel is not None
+                                else channels_for_stores(_MOCK_FILTERS["store"]))
+    _MOCK_FILTERS["category"] = category
+    _MOCK_FILTERS["segment"] = segment
+    _MOCK_FILTERS["region"] = list(region or [])
+
+
+def _apply_mock_filters(df: pd.DataFrame, channel_col=None, category_col=None,
+                        segment_col=None, store_col=None, region_col=None) -> pd.DataFrame:
+    out = df.copy()
+    if channel_col and channel_col in out.columns and _MOCK_FILTERS["channel"]:
+        out = out[out[channel_col].isin(_MOCK_FILTERS["channel"])]
+    if category_col and category_col in out.columns and _MOCK_FILTERS["category"] != "All":
+        out = out[out[category_col] == _MOCK_FILTERS["category"]]
+    if segment_col and segment_col in out.columns and _MOCK_FILTERS["segment"] != "All":
+        out = out[out[segment_col] == _MOCK_FILTERS["segment"]]
+    if store_col and store_col in out.columns and _MOCK_FILTERS["store"]:
+        out = out[out[store_col].isin(_MOCK_FILTERS["store"])]
+    if region_col and region_col in out.columns and _MOCK_FILTERS["region"]:
+        out = out[out[region_col].isin(_MOCK_FILTERS["region"])]
+    return out
+
+
 def split_series(dimension: str, start_date: date, end_date: date, granularity: str,
                  base: float = 6_000) -> pd.DataFrame:
     """One period column plus one column per category of `dimension`.
@@ -210,7 +267,8 @@ def split_series(dimension: str, start_date: date, end_date: date, granularity: 
     for j, cat in enumerate(cats):
         share = np.clip(weights[j] * (1 + drift[j] * ramp), 0.01, None)
         out[cat] = trend * share * (1 + rng.normal(0, 0.04, n))
-    return pd.DataFrame(out)
+    df = pd.DataFrame(out)
+    return _apply_mock_filters(df)
 
 
 # Metrics the spec renders as a combo chart: IFAM vs non-IFAM bars, plus a line for
@@ -276,7 +334,6 @@ def sales_tree_kpis() -> dict:
     )
 
 
-@st.cache_data
 def sales_tree_treemap() -> pd.DataFrame:
     """Three levels: Category, then selling area, then room.
 
@@ -284,14 +341,14 @@ def sales_tree_treemap() -> pd.DataFrame:
     their Room repeats the area name to keep the treemap path well formed.
     """
     rng = _rng()
-    rows = [{"Category": "IKEA Food (IF)", "Area": "IKEA Food", "Room": "IKEA Food",
+    rows = [{"Category": "Food (IF)", "Area": "IKEA Food", "Room": "IKEA Food",
              "Sales": int(rng.uniform(3e8, 2.2e9))},
-            {"Category": "Store Sales (HF)", "Area": "Market Hall", "Room": "Market Hall",
+            {"Category": "Home Furnishing (HF)", "Area": "Market Hall", "Room": "Market Hall",
              "Sales": int(rng.uniform(3e8, 2.2e9))}]
     for room in SHOWROOM_ROOMS:
-        rows.append({"Category": "Store Sales (HF)", "Area": "Showroom", "Room": room,
+        rows.append({"Category": "Home Furnishing (HF)", "Area": "Showroom", "Room": room,
                      "Sales": int(rng.uniform(3e8, 2.2e9))})
-    return pd.DataFrame(rows)
+    return _apply_mock_filters(pd.DataFrame(rows), category_col="Category")
 
 
 @st.cache_data
@@ -299,21 +356,10 @@ def new_vs_returning() -> pd.DataFrame:
     """New vs returning keyed on prior purchase history, not registration date.
 
     Splitting on registration date instead would misclassify someone who signs up
-    on Monday and makes their first ever purchase the following week. Same-day
-    activation is a separate KPI; see same_day_activation().
+    on Monday and makes their first ever purchase the following week.
     """
     return pd.DataFrame({"Segment": ["New Members", "Returning Members"],
                          "Customers": [4_100, 6_700]})
-
-
-@st.cache_data
-def same_day_activation() -> dict:
-    """Members who registered and purchased on the same day — the metric the old
-    new-vs-returning definition was actually measuring."""
-    registrations = 6_200
-    same_day = 1_490
-    return dict(registrations=registrations, same_day=same_day,
-                rate=same_day / registrations * 100)
 
 
 @st.cache_data
@@ -593,7 +639,7 @@ def attribute_reachability() -> pd.DataFrame:
     subscribe flag, so its opt-in is 100%.
     """
     total = customer_group_profile()["total_members"]
-    sub = subscribe_status().set_index("Channel")
+    sub = subscribe_status().set_index("Reachable Via")
     opt_in = {
         "Phone": sub.loc["Phone", "Subscribed"] / sub.loc["Phone"].sum(),
         "Email": sub.loc["Email", "Subscribed"] / sub.loc["Email"].sum(),
@@ -673,14 +719,25 @@ HOURLY_METRICS = ["Transactions", "Net Sales", "Items Sold", "Avg Basket Size", 
 
 
 @st.cache_data
-def hourly_heatmap(metric: str = "Transactions") -> pd.DataFrame:
-    """One measure per heatmap. The spec lists five behind a single chart, but a
-    heatmap encodes one value in colour — the caller picks which."""
+def hourly_heatmap(metric: str = "Transactions", day_type: str = "All days") -> pd.DataFrame:
+    """One measure per heatmap, optionally split to weekdays or weekends.
+
+    The spec asks for a weekday/weekend split; the toggle picks which slice of
+    the same grid is shown instead of drawing two heatmaps with different scales.
+    """
     rng = _rng()
     hours = list(range(9, 22))
-    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    if day_type == "Weekday":
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+    elif day_type == "Weekend":
+        days = ["Sat", "Sun"]
+    else:
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     txn = rng.integers(20, 90, (len(days), len(hours))).astype(float)
-    txn[5:, :] *= 1.6  # weekend boost
+    if day_type == "All days":
+        txn[5:, :] *= 1.6  # weekend rows are last two
+    elif day_type == "Weekend":
+        txn *= 1.6
     if metric == "Net Sales":
         vals = txn * rng.uniform(6e5, 9e5, txn.shape)
     elif metric == "Items Sold":
@@ -699,17 +756,17 @@ def payment_mix() -> pd.DataFrame:
     return pd.DataFrame({"Method": ["Cash", "Card", "E-Wallet", "Credit"], "Share": [0.28, 0.34, 0.26, 0.12]})
 
 
-@st.cache_data
 def online_offline_txn() -> pd.DataFrame:
     web = 100
     app = web * BENCH["app_vs_web_txn"]
     offline = (web + app) * 3.2
-    return pd.DataFrame({"Channel": ["Offline", "Web", "App"], "Transactions": [offline, web, app]})
+    base = pd.DataFrame({"Channel": ["Offline", "Online", "Omnichannel"], "Transactions": [offline, web, app]})
+    return _apply_mock_filters(base, channel_col="Channel")
 
 
-@st.cache_data
 def food_hf_split() -> pd.DataFrame:
-    return pd.DataFrame({"Category": ["IKEA Food (IF)", "Store Sales (HF)"], "Transactions": [5_400, 8_900]})
+    base = pd.DataFrame({"Category": ["Food (IF)", "Home Furnishing (HF)"], "Transactions": [5_400, 8_900]})
+    return _apply_mock_filters(base, category_col="Category")
 
 
 @st.cache_data
@@ -866,7 +923,7 @@ def gender_split() -> pd.DataFrame:
 @st.cache_data
 def subscribe_status() -> pd.DataFrame:
     return pd.DataFrame({
-        "Channel": ["Email", "Phone"],
+        "Reachable Via": ["Email", "Phone"],
         "Subscribed": [27_300, 39_600],
         "Unsubscribed": [14_700, 2_400],
     })
@@ -1070,14 +1127,17 @@ def catchment_suppression(level: str = "District") -> dict:
 def region_transactions() -> pd.DataFrame:
     # docx MAPS > Transaction: "Includes Transaction count, Net sales value, Average
     # basket size per region/store, Average ticket size"
+    # Regions are the same kabupaten/kota the choropleth draws and the Region
+    # filter offers, so one vocabulary everywhere (asserted in demo()).
     rng = _rng()
-    n = len(REAL_AREA_GROUPING)
+    regions = PMA_DISTRICTS + NON_PMA_DISTRICTS
+    n = len(regions)
     txn = rng.integers(1200, 9800, n)
     basket = rng.uniform(1.2, 2.4, n).round(2)
     ticket = rng.integers(350_000, 1_100_000, n)
     net_sales = (txn * ticket).astype(float)
     return pd.DataFrame({
-        "Region": REAL_AREA_GROUPING,
+        "Region": regions,
         "Transactions": txn,
         "Net Sales": net_sales,
         "Avg Basket Size": basket,
@@ -1334,19 +1394,16 @@ PUSH_PROFILE = {
 COMMS_CHANNELS = ["Email", "WhatsApp"] + PUSH_CHANNELS
 
 
-@st.cache_data
 def channel_reach() -> pd.DataFrame:
-    reach = [BENCH["reach_email"], BENCH["reach_wa"]] + \
-            [PUSH_PROFILE[c]["reach"] for c in PUSH_CHANNELS]
-    return pd.DataFrame({"Channel": COMMS_CHANNELS,
-                          "Reach %": [r * 100 for r in reach]})
+    base = pd.DataFrame({"Comms Channel": COMMS_CHANNELS,
+                         "Reach %": [r * 100 for r in [BENCH["reach_email"], BENCH["reach_wa"]] + [PUSH_PROFILE[c]["reach"] for c in PUSH_CHANNELS]]})
+    return _apply_mock_filters(base, channel_col="Comms Channel")
 
 
-@st.cache_data
 def channel_conversions() -> pd.DataFrame:
-    # docx: "Channel Mix — Share of interactions / conversions per channel."
-    conv = [2_611, 3_840] + [PUSH_PROFILE[c]["conversions"] for c in PUSH_CHANNELS]
-    return pd.DataFrame({"Channel": COMMS_CHANNELS, "Conversions": conv})
+    base = pd.DataFrame({"Comms Channel": COMMS_CHANNELS,
+                         "Conversions": [2_611, 3_840] + [PUSH_PROFILE[c]["conversions"] for c in PUSH_CHANNELS]})
+    return _apply_mock_filters(base, channel_col="Comms Channel")
 
 
 @st.cache_data
@@ -1449,12 +1506,12 @@ def campaign_totals() -> dict:
                 conversion_rate=conversions / sent * 100 if sent else 0.0)
 
 
-@st.cache_data
 def campaign_channel_revenue() -> pd.DataFrame:
-    return pd.DataFrame({
-        "Channel": ["Email", "WhatsApp", "App Push", "Web Push"],
+    base = pd.DataFrame({
+        "Comms Channel": ["Email", "WhatsApp", "App Push", "Web Push"],
         "Attributed Revenue": [1_240_000_000, 2_180_000_000, 640_000_000, 310_000_000],
     })
+    return _apply_mock_filters(base, channel_col="Comms Channel")
 
 
 # Attribution is last-touch with a 7-day lookback. The spec said "last-touch or
@@ -1499,12 +1556,12 @@ def ga4_acquisition() -> dict:
     return dict(total_users=88_000, active_users=61_600, new_users=14_200, sessions=142_000)
 
 
-@st.cache_data
 def ga4_sessions_by_channel() -> pd.DataFrame:
-    return pd.DataFrame({
-        "Channel": ["Direct", "Organic Search", "Paid Search", "Paid Social", "Organic Social", "Referral", "Email"],
+    base = pd.DataFrame({
+        "GA4 Channel": ["Direct", "Organic Search", "Paid Search", "Paid Social", "Organic Social", "Referral", "Email"],
         "Sessions": [41_000, 33_500, 22_100, 18_400, 12_600, 8_900, 5_500],
     })
+    return _apply_mock_filters(base)  # ponytail: GA4 channels are not the sales-channel filter's domain
 
 
 @st.cache_data
@@ -1580,7 +1637,7 @@ def retention_trend() -> pd.DataFrame:
 def platform_split() -> pd.DataFrame:
     web = 100
     app = web * BENCH["app_vs_web_txn"]
-    return pd.DataFrame({"Platform": ["Web", "App"], "Transactions": [web, app]})
+    return pd.DataFrame({"Platform": ["Web", "App"], "Transactions": [web, app]})  # ponytail: Platform stays Web/App (GA4 tech view), not the sales-channel filter
 
 
 @st.cache_data
@@ -1667,7 +1724,7 @@ def demo():
     # App and Web push must stay separate everywhere on the campaign page, or a
     # reader gets one number in the channel picker and another in the charts.
     for frame in (channel_reach(), channel_conversions(), campaign_channel_revenue()):
-        channels = set(frame["Channel"])
+        channels = set(frame["Comms Channel"])
         assert {"App Push", "Web Push"} <= channels, f"push channels merged again: {channels}"
         assert not any("/" in c for c in channels), f"a merged channel label survived: {channels}"
     assert set(SPLIT_DIMENSIONS["Comms Channel"]) == set(COMMS_CHANNELS), \
@@ -1752,12 +1809,14 @@ def demo():
     tm = sales_tree_treemap()
     showroom = set(tm.loc[tm["Area"] == "Showroom", "Room"])
     assert showroom == set(SHOWROOM_ROOMS), "the Showroom branch lost a room"
-    hf_areas = set(tm.loc[tm["Category"] == "Store Sales (HF)", "Area"])
+    hf_areas = set(tm.loc[tm["Category"] == "Home Furnishing (HF)", "Area"])
     assert hf_areas == {"Market Hall", "Showroom"}, \
         "Home Furnishing must split into exactly Market Hall and Showroom"
     covered = {region_area(c) for c in REGION_CHOICES}
     assert covered == set(PMA_DISTRICTS) | set(NON_PMA_DISTRICTS), \
         "region choices no longer cover every kota/kabupaten"
+    assert set(region_transactions()["Region"]) == set(PMA_DISTRICTS) | set(NON_PMA_DISTRICTS), \
+        "region_transactions vocabulary diverged from the Region filter/choropleth"
 
     rb = recency_bands()
     hh = ifam_member_health()
